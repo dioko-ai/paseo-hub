@@ -32,12 +32,28 @@ describe("Slack event normalization", () => {
     assert.equal(event?.channelType, null);
   });
 
-  it.each(["(aside)", "!aside", "!ignore"])("drops messages containing %s", (marker) => {
+  it.each(["(aside)", "!aside", "!ignore", "?!"])("drops messages containing %s", (marker) => {
     for (const event of [mention, threadReply, { ...message, channel_type: "im" }]) {
       const text = `${event.text} ${marker} for the humans`;
       assert.equal(normalizeSlackEvent(envelope({ ...event, text })), undefined);
     }
   });
+
+  it("drops messages starting with an escaped ampersand followed by a space", () => {
+    for (const event of [mention, threadReply, { ...message, channel_type: "im" }]) {
+      assert.equal(
+        normalizeSlackEvent(envelope({ ...event, text: `&amp; ${event.text}` })),
+        undefined,
+      );
+    }
+  });
+
+  it.each(["hi &amp; there", " &amp; hi", "&amp;hi", "&amp;\thi", "&amp;"])(
+    "keeps a message with no ampersand prefix followed by a space (%j)",
+    (text) => {
+      assert.equal(normalizeSlackEvent(envelope({ ...threadReply, text }))?.content, text);
+    },
+  );
 
   it("refuses every event from a channel shared with another organization", () => {
     for (const event of [mention, threadReply, { ...message, channel_type: "im" }])
