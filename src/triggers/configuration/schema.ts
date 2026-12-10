@@ -53,6 +53,8 @@ export const TriggerFilterSchema = z
     from_users: z.array(z.string().min(1)).optional(),
     /** GitHub repository associations whose holders may invoke the trigger. */
     author_associations: z.array(GitHubAuthorAssociationSchema).min(1).optional(),
+    direct_messages: z.boolean().optional(),
+    follow_threads: z.boolean().optional(),
     inputs: z.record(z.string(), InputValueSchema).optional(),
   })
   .strict();
