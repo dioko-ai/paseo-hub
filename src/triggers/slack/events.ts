@@ -103,6 +103,12 @@ export const NormalizedSlackMentionEventSchema = z.object({
 
 export type NormalizedSlackMentionEvent = z.infer<typeof NormalizedSlackMentionEventSchema>;
 
+const slackIgnoreMarkers = ["(aside)", "!aside", "!ignore"];
+
+export function isIgnoredSlackMessage(text: string): boolean {
+  return slackIgnoreMarkers.some((marker) => text.includes(marker));
+}
+
 export function normalizeSlackEvent(
   envelope: z.infer<typeof SlackEventCallbackSchema>,
 ): NormalizedSlackMentionEvent | undefined {
@@ -135,7 +141,8 @@ function normalized(
   },
   mentioned: boolean,
   channelType: "channel" | "group" | "im" | null,
-): NormalizedSlackMentionEvent {
+): NormalizedSlackMentionEvent | undefined {
+  if (isIgnoredSlackMessage(event.text)) return undefined;
   return NormalizedSlackMentionEventSchema.parse({
     type: "mention",
     id: envelope.event_id,

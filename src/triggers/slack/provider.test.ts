@@ -476,7 +476,7 @@ describe("Slack Phase 1 trigger provider", () => {
     assert.deepEqual(client.threadReads, ["1700000000.000001"]);
   });
 
-  it("exposes thread messages and execution-scoped attachments only through context", async () => {
+  it("exposes unmarked thread messages and their execution-scoped attachments", async () => {
     const database = createMemoryDatabase();
     const { project, revision, store } = await createActiveProjectConfiguration(
       database,
@@ -492,6 +492,13 @@ describe("Slack Phase 1 trigger provider", () => {
     });
     const client = new RecordingSlackClient({
       threadMessages: [
+        {
+          ts: "1699999999.000001",
+          createdAt: "2023-11-14T22:13:19.000Z",
+          content: "A side conversation !aside",
+          author: { id: "U2" },
+          attachments: [{ id: "F2", filename: "aside.png", contentType: "image/png", size: 42 }],
+        },
         {
           ts: "1700000000.000000",
           createdAt: "2023-11-14T22:13:19.000Z",
@@ -514,6 +521,10 @@ describe("Slack Phase 1 trigger provider", () => {
       client,
       attachments,
     });
+    assert.equal(
+      await provider.match(external(project.id, revision.id, { content: "<@UBOT> !ignore" })),
+      "trigger_filters_rejected",
+    );
     const match = (
       await provider.match({
         ...external(project.id, revision.id),
@@ -540,6 +551,10 @@ describe("Slack Phase 1 trigger provider", () => {
       "F1",
     );
     assert.ok(attachment);
+    assert.equal(
+      await database.findAttachmentBySource("11111111-1111-4111-8111-111111111119", "slack", "F2"),
+      undefined,
+    );
 
     assert.deepEqual(context, {
       slack: {

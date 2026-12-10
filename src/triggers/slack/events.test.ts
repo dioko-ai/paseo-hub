@@ -32,6 +32,13 @@ describe("Slack event normalization", () => {
     assert.equal(event?.channelType, null);
   });
 
+  it.each(["(aside)", "!aside", "!ignore"])("drops messages containing %s", (marker) => {
+    for (const event of [mention, threadReply, { ...message, channel_type: "im" }]) {
+      const text = `${event.text} ${marker} for the humans`;
+      assert.equal(normalizeSlackEvent(envelope({ ...event, text })), undefined);
+    }
+  });
+
   it("refuses every event from a channel shared with another organization", () => {
     for (const event of [mention, threadReply, { ...message, channel_type: "im" }])
       assert.equal(
