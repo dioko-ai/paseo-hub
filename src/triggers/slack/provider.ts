@@ -12,7 +12,11 @@ import {
   type TriggerProviderReactionState,
 } from "../index.js";
 import type { SlackBotClient, SlackThreadMessage } from "./client.js";
-import { NormalizedSlackMentionEventSchema, type NormalizedSlackMentionEvent } from "./events.js";
+import {
+  isIgnoredSlackMessage,
+  NormalizedSlackMentionEventSchema,
+  type NormalizedSlackMentionEvent,
+} from "./events.js";
 import {
   matchSlackTriggers,
   readSlackInvocationParserMessage,
@@ -150,6 +154,7 @@ export function createSlackTriggerProvider(options: {
     eventNames: ["slack.mention"],
     async match(trigger) {
       const rawEvent = NormalizedSlackMentionEventSchema.parse(trigger.payload);
+      if (isIgnoredSlackMessage(rawEvent.content)) return "trigger_filters_rejected";
       const botUserId = await options.botUserIdForWorkspace(
         trigger.organizationId,
         rawEvent.teamId,
@@ -298,8 +303,11 @@ export function createSlackTriggerProvider(options: {
           },
         };
       }
+      const visibleMessages = history.messages.filter(
+        (message) => !isIgnoredSlackMessage(message.content),
+      );
       const messages = await Promise.all(
-        history.messages.map(async (message) => ({
+        visibleMessages.map(async (message) => ({
           ts: message.ts,
           content: message.content,
           author: message.author,
