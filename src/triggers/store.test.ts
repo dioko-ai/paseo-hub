@@ -1,8 +1,11 @@
 import assert from "node:assert/strict";
 import { describe, it } from "vitest";
+import { createHubApplication } from "../app.js";
 import { parseCompiledHubConfig } from "../config/compiler.js";
 import { createMemoryDatabase } from "../db/memory.js";
 import type { Database, SlackConnectionRecord } from "../db/types.js";
+import { createUnlimitedEntitlementsService } from "../entitlements/test-utils.js";
+import { InstalledTriggerSchema } from "../public-api/contracts.js";
 import {
   acceptingAgentValidator,
   catalogAgentValidator,
@@ -28,46 +31,141 @@ describe("organization trigger store", () => {
     assert.equal((await store.activeRevision(second)).version, 2);
   });
 
-  it("retains an implicit app pin on unchanged saves after a second app is added", async () => {
+  it("preserves an implicit app pin across prompt edits and goes dormant if that app disconnects", async () => {
     const database = await enrolledDatabase();
-    const connections: SlackConnectionRecord[] = [
-      {
-        id: "00000000-0000-4000-8000-000000000001",
-        organizationId: "org",
-        teamId: "T1",
-        slug: "triage",
-        teamName: "Acme",
-        botUserId: "U1",
-        botAccessToken: "fixture",
-        scopes: [],
-        providerApplicationId: "A1",
-        legacy: false,
-      },
-    ];
-    database.organizationConnectionUsage = async () => ({
-      github: [],
-      discord: [],
-      linear: [],
-      slack: connections,
-    });
+    const original = slackConnection("1", "triage");
+    const second = slackConnection("2", "deploy");
+    const connections = [original];
+    useSlackConnections(database, connections);
     const store = new OrganizationTriggerStore(database, "org", acceptingAgentValidator());
-    const yaml = triggerYaml(true).replace(
-      "manual.run: {}",
-      "slack.mention: { filters: { from_users: [U1] } }",
-    );
+    const yaml = slackTriggerYaml();
     const { trigger } = await store.save({ yaml, userId: null });
-    connections.push({
-      ...connections[0]!,
-      id: "00000000-0000-4000-8000-000000000002",
-      slug: "deploy",
-      providerApplicationId: "A2",
+
+    connections.push(second);
+    const edited = yaml.replace("Handle it", "Handle it carefully");
+    const { trigger: updated } = await store.save({
+      triggerId: trigger.id,
+      yaml: edited,
+      userId: null,
     });
-    const saved = await store.save({ triggerId: trigger.id, yaml, userId: null });
-    const revision = await store.activeRevision(saved.trigger);
-    assert.equal(
-      parseCompiledHubConfig(revision.normalizedConfiguration).triggers[0]?.filters?.slackAppId,
-      "A1",
+    const revision = await store.activeRevision(updated);
+    assert.equal(slackFilters(revision.normalizedConfiguration)?.slackAppId, "A1");
+    assert.deepEqual(
+      (await store.validate(edited, revision)).resolved.routes.map(
+        ({ connectionId }) => connectionId,
+      ),
+      [original.id],
     );
+
+    connections.shift();
+    const adjusted = edited.replace("Handle it carefully", "Handle it slowly");
+    const prepared = await store.validate(adjusted, revision);
+    assert.equal(slackFilters(prepared.resolved.configuration)?.slackAppId, "A1");
+    assert.deepEqual(prepared.resolved.routes, []);
+
+    const reassigned = adjusted.replace("slack.mention: {", "slack.mention: { connection: deploy,");
+    const saved = await store.save({ triggerId: trigger.id, yaml: reassigned, userId: null });
+    assert.equal(
+      slackFilters((await store.activeRevision(saved.trigger)).normalizedConfiguration)
+        ?.connectionId,
+      second.id,
+    );
+  });
+
+  it.each([
+    "slack.mention: { connection: triage, filters: { from_users: [U1] } }",
+    "slack.mention: { filters: { from_users: [U1], workspace: triage } }",
+  ])(
+    "preserves a selected installation even if a different app reuses its slug (%s)",
+    async (event) => {
+      const database = await enrolledDatabase();
+      const original = slackConnection("1", "triage");
+      const connections = [original];
+      useSlackConnections(database, connections);
+      const store = new OrganizationTriggerStore(database, "org", acceptingAgentValidator());
+      const yaml = triggerYaml(true).replace("manual.run: {}", event);
+      const { trigger } = await store.save({ yaml, userId: null });
+
+      connections[0] = slackConnection("2", "triage");
+      await assert.rejects(
+        store.save({
+          triggerId: trigger.id,
+          yaml: yaml.replace("Handle it", "Handle it carefully"),
+          userId: null,
+        }),
+        /The saved Slack connection is unavailable/u,
+      );
+    },
+  );
+
+  it("limits edits of a pre-upgrade wildcard trigger to legacy Slack installations", async () => {
+    const database = await enrolledDatabase();
+    const connections: SlackConnectionRecord[] = [];
+    useSlackConnections(database, connections);
+    const store = new OrganizationTriggerStore(database, "org", acceptingAgentValidator());
+    const yaml = slackTriggerYaml();
+    // Pre-upgrade wildcard revisions have no persisted Slack app or connection ID.
+    const { trigger } = await store.save({ yaml, userId: null });
+    const previous = await store.activeRevision(trigger);
+    assert.equal(slackFilters(previous.normalizedConfiguration)?.slackAppId, undefined);
+
+    const second = slackConnection("2", "deploy");
+    const edited = yaml.replace("Handle it", "Handle it carefully");
+    connections.push(second);
+    assert.deepEqual((await store.validate(edited, previous)).resolved.routes, []);
+
+    const legacy = { ...slackConnection("1", "triage"), legacy: true };
+    connections.push(legacy);
+    const { resolved } = await store.validate(edited, previous);
+    assert.equal(slackFilters(resolved.configuration)?.slackAppId, "A1");
+    assert.deepEqual(
+      resolved.routes.map(({ connectionId }) => connectionId),
+      [legacy.id],
+    );
+  });
+
+  it("validates and reinstalls an unchanged pinned trigger through the public API", async () => {
+    const database = await enrolledDatabase();
+    const connections = [slackConnection("1", "triage")];
+    useSlackConnections(database, connections);
+    const store = new OrganizationTriggerStore(database, "org", acceptingAgentValidator());
+    const yaml = slackTriggerYaml();
+    const { trigger } = await store.save({ yaml, userId: null });
+    connections.push(slackConnection("2", "deploy"));
+
+    const app = createHubApplication({
+      database,
+      entitlements: createUnlimitedEntitlementsService(),
+      publicApi: {
+        status: "enabled",
+        authenticator: {
+          authorize: async (_request, scope) => ({
+            status: "authorized",
+            access: {
+              kind: "apiKey",
+              credentialId: "key-1",
+              organizationId: "org",
+              scopes: [scope],
+            },
+          }),
+        },
+      },
+    });
+    const request = (operation: string) =>
+      new Request(`https://hub.test/api/v1/triggers/${operation}`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ yaml }),
+      });
+    const validation = await app.publicApi.handle(request("validate"));
+    assert.equal(validation.status, 200, await validation.text());
+    const installation = await app.publicApi.handle(request("install"));
+    assert.equal(installation.status, 201, await installation.clone().text());
+    assert.equal(InstalledTriggerSchema.parse(await installation.json()).triggerId, trigger.id);
+    const [installed] = await store.list();
+    assert.ok(installed);
+    const revision = await store.activeRevision(installed);
+    assert.equal(slackFilters(revision.normalizedConfiguration)?.slackAppId, "A1");
   });
 
   it("fails validation before creating storage when the daemon is unknown", async () => {
@@ -242,6 +340,42 @@ describe("organization trigger store", () => {
     );
   });
 });
+
+function slackConnection(suffix: string, slug: string): SlackConnectionRecord {
+  return {
+    id: `00000000-0000-4000-8000-00000000000${suffix}`,
+    organizationId: "org",
+    teamId: "T1",
+    slug,
+    teamName: "Acme",
+    botUserId: `U${suffix}`,
+    botAccessToken: "fixture",
+    scopes: [],
+    providerApplicationId: `A${suffix}`,
+    legacy: false,
+  };
+}
+
+function useSlackConnections(database: Database, connections: SlackConnectionRecord[]): void {
+  database.organizationConnectionUsage = async () => ({
+    github: [],
+    discord: [],
+    linear: [],
+    slack: connections,
+  });
+}
+
+function slackFilters(configuration: unknown) {
+  return parseCompiledHubConfig(configuration).triggers.find(({ on }) => on === "slack.mention")
+    ?.filters;
+}
+
+function slackTriggerYaml(): string {
+  return triggerYaml(true).replace(
+    "manual.run: {}",
+    "slack.mention: { filters: { from_users: [U1] } }",
+  );
+}
 
 async function enrolledDatabase(): Promise<Database> {
   const database = createMemoryDatabase({ organizationIds: ["org"] });

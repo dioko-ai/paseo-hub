@@ -191,6 +191,107 @@ describe("dynamic provider runtime", () => {
     assert.deepEqual(await response.json(), { url: "https://provider.test/A2" });
   });
 
+  it("disconnects inactive Slack installations locally and delegates active ones to their app", async () => {
+    const database = createMemoryDatabase();
+    const activeId = "d1b67db7-5e43-467e-a18d-80a86dade8b8";
+    const inactiveId = "1ba3a676-6c7b-47d1-8d1d-00f6f405f04c";
+    const organization = { id: "org", name: "Organization", slug: "org" };
+    const localDisconnects: unknown[] = [];
+    const runtimeDisconnects: string[] = [];
+    let role: "admin" | "member" = "admin";
+    database.resolveTenantRouteAccess = async () => ({
+      organization,
+      membership: { id: "membership", role },
+    });
+    database.findSlackConnectionById = async (organizationId, id) => ({
+      id,
+      organizationId,
+      providerApplicationId: id === activeId ? "active-app" : "inactive-app",
+      slug: "fixture",
+      teamId: "T1",
+      teamName: "Workspace",
+      botUserId: "U1",
+      botAccessToken: "fixture",
+      scopes: [],
+    });
+    database.disconnectConnection = async (provider, connectionId, access) => {
+      localDisconnects.push({ provider, connectionId, access });
+      return { provider: "slack", teamId: "T1", botAccessToken: "fixture" };
+    };
+    const runtime = new DynamicProviderRuntime({
+      database,
+      auth: {
+        ...testAuth(),
+        resolveAccount: async () => ({
+          account: { id: "user", name: "User", email: "user@example.test" },
+          session: { id: "session", activeOrganizationId: organization.id },
+          isInstanceOperator: false,
+        }),
+      },
+      applicationBaseUrl: "https://hub.test",
+      registrationFactory: ({ configuration }) => {
+        const appId = configurationId(configuration);
+        const registration = connectionRegistration("slack", appId);
+        return {
+          ...registration,
+          connection: {
+            ...registration.connection,
+            actions: {
+              ...registration.connection.actions,
+              disconnect: async () => {
+                runtimeDisconnects.push(appId);
+                return Response.json({ disconnected: true });
+              },
+            },
+          },
+        };
+      },
+    });
+    const active = await runtime.prepare(
+      "slack",
+      slackConfiguration("active-app"),
+      "https://hub.test",
+      { provider: "slack", id: "active-app", name: "Active" },
+      1,
+      {
+        activateConfiguration: false,
+        expectedConfigurationVersion: undefined,
+        legacySlackApp: false,
+      },
+    );
+    active.publish();
+
+    const stable = runtime.registrations().find(({ connection }) => connection.name === "slack")!;
+    const disconnect = (id: string) =>
+      stable.connection.actions["disconnect"]!(
+        new Request(`https://hub.test/disconnect?organizationSlug=org&connectionId=${id}`, {
+          method: "POST",
+        }),
+      );
+
+    assert.deepEqual(await (await disconnect(inactiveId)).json(), { disconnected: true });
+    assert.deepEqual(localDisconnects, [
+      {
+        provider: "slack",
+        connectionId: inactiveId,
+        access: {
+          sessionId: "session",
+          userId: "user",
+          membershipId: "membership",
+          organizationId: "org",
+          returnRoute: "/o/org/integrations",
+        },
+      },
+    ]);
+    assert.deepEqual(runtimeDisconnects, []);
+
+    assert.deepEqual(await (await disconnect(activeId)).json(), { disconnected: true });
+    assert.deepEqual(runtimeDisconnects, ["active-app"]);
+    role = "member";
+    assert.equal((await disconnect(inactiveId)).status, 403);
+    assert.equal(localDisconnects.length, 1);
+  });
+
   it("routes replies and attachments through the active registration", async () => {
     const used: string[] = [];
     const stopped: string[] = [];

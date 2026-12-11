@@ -115,8 +115,7 @@ export interface SlackOutputContext {
   messageTs: string;
 }
 
-const SLACK_PROCESSING_STATE = { status: "processing" } as const;
-const SLACK_PROCESSING_PENDING_STATE = { status: "processing_pending" } as const;
+const SLACK_PROCESSING_QUEUED = { status: "processing_queued" } as const;
 
 const FOLLOW_THREAD_WINDOW_MS = 24 * 60 * 60 * 1_000;
 
@@ -139,11 +138,7 @@ export function createSlackTriggerProvider(options: {
   ): Promise<string | undefined>;
   useLegacyConversationKey?(organizationId: string, connectionId: string): Promise<boolean>;
   client: SlackBotClient;
-  withThreadStatus?: (
-    target: SlackOutputContext,
-    processing: boolean,
-    update: () => Promise<void>,
-  ) => Promise<boolean>;
+  scheduleThreadStatus?: (target: SlackOutputContext, create: boolean) => Promise<void>;
   attachments?: AttachmentCapabilityRegistry;
   billingUrlForOrganization?: (organizationId: string) => Promise<string>;
   findPostedThread?: import("../../db/types.js").Database["findSlackPostedThread"];
@@ -192,34 +187,16 @@ export function createSlackTriggerProvider(options: {
     };
   }
 
-  async function setThreadStatus(
-    target: SlackOutputContext,
-    processing: boolean,
-  ): Promise<boolean> {
-    const update = options.client.setThreadStatus?.bind(options.client, {
-      organizationId: target.organizationId,
-      teamId: target.teamId,
-      ...(target.connectionId === undefined ? {} : { connectionId: target.connectionId }),
-      channelId: target.channelId,
-      threadTs: target.threadTs,
-      processing,
-    });
-    if (update === undefined) return false;
-    if (options.withThreadStatus !== undefined) {
-      return options.withThreadStatus(target, processing, update);
-    }
-    await update();
-    return true;
-  }
-
-  async function setThreadStatusSafely(target: SlackOutputContext, processing: boolean) {
+  async function scheduleStatus(target: SlackOutputContext, create: boolean): Promise<boolean> {
+    if (options.scheduleThreadStatus === undefined) return false;
     try {
-      return await setThreadStatus(target, processing);
+      await options.scheduleThreadStatus(target, create);
+      return true;
     } catch (error) {
       reportFailure(
         error,
-        { operation: "slack.thread.status", component: "triggers", provider: "slack" },
-        { diagnostic: { teamId: target.teamId, processing } },
+        { operation: "slack.thread.status.schedule", component: "triggers", provider: "slack" },
+        { diagnostic: { teamId: target.teamId } },
       );
       return false;
     }
@@ -230,14 +207,10 @@ export function createSlackTriggerProvider(options: {
     _output: SlackOutputContext,
     reactionState?: TriggerProviderReactionState,
   ) {
-    if (slackProgress(reactionState) === "processing") return reactionState;
+    if (slackProgress(reactionState) === "processing_queued") return reactionState;
     const target = reactionTarget(context);
     await removeLegacyReaction(options.client, target, reactionState);
-    if (options.client.setThreadStatus === undefined) return null;
-    // A lost response can leave processing visible even though Hub could not confirm it.
-    return (await setThreadStatusSafely(target, true))
-      ? SLACK_PROCESSING_STATE
-      : SLACK_PROCESSING_PENDING_STATE;
+    return (await scheduleStatus(target, true)) ? SLACK_PROCESSING_QUEUED : null;
   }
 
   async function failWithNotice(
@@ -247,10 +220,7 @@ export function createSlackTriggerProvider(options: {
   ): Promise<null> {
     const target = reactionTarget(context);
     await removeLegacyReaction(options.client, target, reactionState);
-    const progress = slackProgress(reactionState);
-    if (progress === "processing" || progress === "processing_pending") {
-      await setThreadStatusSafely(target, false);
-    }
+    await scheduleStatus(target, false);
     await options.client.sendMessage({
       organizationId: target.organizationId,
       teamId: target.teamId,
@@ -259,6 +229,9 @@ export function createSlackTriggerProvider(options: {
       threadTs: target.threadTs,
       content: reason,
     });
+    // Slack's compatibility indicator clears on a reply, including failure notices. An
+    // overlapping run may still need it, so wake the status reconciler after the post as well.
+    await scheduleStatus(target, false);
     return null;
   }
 
@@ -466,9 +439,7 @@ export function createSlackTriggerProvider(options: {
     async onAgentExecutionCompleted(context, _outputContext, _result, reactionState) {
       const target = reactionTarget(context);
       await removeLegacyReaction(options.client, target, reactionState);
-      const progress = slackProgress(reactionState);
-      if (progress === "processing") await setThreadStatus(target, false);
-      if (progress === "processing_pending") await setThreadStatusSafely(target, false);
+      await scheduleStatus(target, false);
       return null;
     },
     async onAgentExecutionFailed(context, _output, reason, reactionState) {
@@ -486,12 +457,10 @@ export function createSlackTriggerProvider(options: {
       if (reason === "launch_failed" || reason === "daemon_disconnected") {
         return failWithNotice(context, `Paseo agent failed: ${reason}`, reactionState);
       }
-      const progress = slackProgress(reactionState);
-      if (progress === "processing" || progress === "processing_pending") {
-        await setThreadStatusSafely(reactionTarget(context), false);
-        return null;
-      }
-      return reactionState;
+      const target = reactionTarget(context);
+      await removeLegacyReaction(options.client, target, reactionState);
+      await scheduleStatus(target, false);
+      return null;
     },
   };
 }
@@ -580,12 +549,12 @@ async function removeLegacyReaction(
 
 function slackProgress(
   reactionState: TriggerProviderReactionState | undefined,
-): "processing" | "processing_pending" | "accepted" | "started" | undefined {
+): "processing_queued" | "accepted" | "started" | undefined {
   if (typeof reactionState !== "object" || reactionState === null || Array.isArray(reactionState)) {
     return undefined;
   }
   const status = reactionState["status"];
-  if (status === "processing" || status === "processing_pending") return status;
+  if (status === "processing_queued") return status;
   const phase = reactionState["phase"];
   return phase === "accepted" || phase === "started" ? phase : undefined;
 }

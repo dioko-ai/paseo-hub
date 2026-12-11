@@ -342,6 +342,15 @@ export const SLACK_WEBHOOK_GUIDE: ProviderGuide = {
             { kind: "text", value: " and copy the four values." },
           ],
         },
+        {
+          segments: [
+            {
+              kind: "text",
+              value:
+                "After authorizing in Slack, return here to copy this app’s Request URL and set it in Slack’s Event Subscriptions",
+            },
+          ],
+        },
       ],
       fields: [
         {
@@ -693,16 +702,11 @@ export function guideUrl(origin: string, path: string): string {
   return path === "" ? origin : `${origin}${path}`;
 }
 
-export function slackEventsPath(appId?: string): string {
-  const path = "/api/integrations/slack/events";
-  return appId === undefined ? path : `${path}?appId=${encodeURIComponent(appId)}`;
-}
-
 /** Use the Hub installation scopes plus the permission Slack assigns to declared agents. */
 export function slackManifest(
   origin: string,
   transport: "socket" | "webhook" = "socket",
-  eventsPath: string | null = slackEventsPath(),
+  eventsPath: string | null = null,
 ): string {
   const scopes = [...SLACK_REQUIRED_BOT_SCOPES, "assistant:write"]
     .sort()

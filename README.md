@@ -158,6 +158,10 @@ In the trigger editor, choose an app and workspace under **Connection**. Slack-t
 use the bot that received the event. For scheduled and manual triggers, choose the bot under
 **Integration tools** when granting Slack access.
 
+For a webhook app, finish OAuth and copy its **Request URL** from **Instance → Apps**. In
+the Slack app’s **Event Subscriptions**, enable events, paste the URL, and save after Slack
+verifies it. Each app has its own Request URL.
+
 Slack shows a native **Working…** indicator in the thread while a triggered agent processes a request.
 The setup manifests enable Slack's Agent messaging experience. For an existing app, open **Agents**
 in the Slack app settings and enable the Agent messaging experience. If Slack prompts you to

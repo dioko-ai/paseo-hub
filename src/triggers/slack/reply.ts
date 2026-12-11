@@ -11,7 +11,10 @@ const SlackReplyOutputContextSchema = z.object({
   threadTs: z.string().min(1),
 });
 
-export function createSlackReplyExecutor(options: { client: SlackBotClient }): OutputExecutor {
+export function createSlackReplyExecutor(options: {
+  client: SlackBotClient;
+  afterReply?: (target: z.infer<typeof SlackReplyOutputContextSchema>) => Promise<void>;
+}): OutputExecutor {
   return async function executeSlackReply(input) {
     const args = SlackReplyArgsSchema.parse(input.args);
     const context = SlackReplyOutputContextSchema.parse(input.outputContext);
@@ -23,5 +26,6 @@ export function createSlackReplyExecutor(options: { client: SlackBotClient }): O
       threadTs: context.threadTs,
       content: args.content,
     });
+    await options.afterReply?.(context);
   };
 }

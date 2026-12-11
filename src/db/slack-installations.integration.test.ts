@@ -130,6 +130,60 @@ describe("Slack installation migration", () => {
   );
 
   it.each(["embedded", "postgres"] as const)(
+    "retains newer Slack status work and honors its retry window in %s",
+    async (engine) => {
+      const fixture =
+        engine === "embedded" ? await createEmbeddedFixture() : await createPostgresFixture();
+      try {
+        const { runtime, locks } = fixture;
+        await seedSingleApp(fixture);
+        await runtime.migrate();
+        const database = createDatabase(runtime, locks);
+        const key = {
+          connectionId: originalConnectionId,
+          channelId: "C123",
+          threadTs: "1717171717.123456",
+        };
+        const start = new Date("2026-12-11T20:00:00Z");
+        const retry = new Date("2026-12-11T20:01:00Z");
+
+        await database.scheduleSlackThreadStatus(key, start, false);
+        assert.equal(await database.findDueSlackThreadStatus(key, start), undefined);
+
+        await database.scheduleSlackThreadStatus(key, start, true);
+        assert.deepEqual(await database.listDueSlackThreadStatuses(secondAppId, start, 10), []);
+        assert.equal(
+          (await database.listDueSlackThreadStatuses(originalAppId, start, 10)).length,
+          1,
+        );
+        const initial = await database.findDueSlackThreadStatus(key, start);
+        assert.ok(initial);
+        assert.equal(initial.processingAttempted, false);
+
+        await database.markSlackThreadProcessingAttempt(key);
+        await database.scheduleSlackThreadStatus(key, start, false);
+        await database.settleSlackThreadStatus(initial, null);
+        const updated = await database.findDueSlackThreadStatus(key, start);
+        assert.ok(updated);
+        assert.equal(updated.processingAttempted, true);
+        assert.ok(updated.revision > initial.revision);
+
+        await database.deferSlackThreadStatus(key, retry);
+        await database.scheduleSlackThreadStatus(key, start, true);
+        assert.deepEqual(await database.listDueSlackThreadStatuses(originalAppId, start, 10), []);
+        assert.equal(await database.findDueSlackThreadStatus(key, start), undefined);
+        const ready = await database.findDueSlackThreadStatus(key, retry);
+        assert.ok(ready);
+        await database.settleSlackThreadStatus(ready, null);
+        assert.equal(await database.findDueSlackThreadStatus(key, retry), undefined);
+      } finally {
+        await fixture.cleanup();
+      }
+    },
+    120_000,
+  );
+
+  it.each(["embedded", "postgres"] as const)(
     "finds active Slack thread runs by installation in %s",
     async (engine) => {
       const fixture =

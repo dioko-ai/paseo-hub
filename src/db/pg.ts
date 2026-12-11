@@ -34,6 +34,8 @@ import type {
   AgentExecutionRecord,
   SlackPostedThread,
   SlackThreadRunTarget,
+  SlackThreadStatusKey,
+  SlackThreadStatusTask,
   AttachmentProvider,
   AttachmentRecord,
   ConfigurationSyncAttemptRecord,
@@ -624,6 +626,80 @@ class PgDatabase implements Database {
       ],
     );
     return result.rows[0]?.active === true;
+  }
+
+  async scheduleSlackThreadStatus(target: SlackThreadStatusKey, now: Date, create: boolean) {
+    await query(
+      this.pool,
+      create
+        ? `insert into slack_thread_statuses (connection_id, channel_id, thread_ts, scheduled_at)
+           select id, $2, $3, $4 from slack_connections where id = $1
+           on conflict (connection_id, channel_id, thread_ts) do update
+           set scheduled_at = least(slack_thread_statuses.scheduled_at, excluded.scheduled_at),
+               revision = slack_thread_statuses.revision + 1`
+        : `update slack_thread_statuses
+           set scheduled_at = least(scheduled_at, $4), revision = revision + 1
+           where connection_id = $1 and channel_id = $2 and thread_ts = $3`,
+      [...slackThreadStatusKeyParameters(target), now],
+    );
+  }
+
+  async listDueSlackThreadStatuses(appId: string, now: Date, limit: number) {
+    const result = await query<SlackThreadRunTarget & QueryRow>(
+      this.pool,
+      `select s.connection_id as "connectionId", s.channel_id as "channelId", s.thread_ts as "threadTs",
+              c.organization_id as "organizationId", c.team_id as "teamId", c.legacy as "includeLegacyTargets"
+       from slack_thread_statuses s join slack_connections c on c.id = s.connection_id
+       where c.provider_application_id = $1 and s.scheduled_at <= $2
+         and (s.retry_after is null or s.retry_after <= $2)
+       order by s.scheduled_at, s.connection_id, s.channel_id, s.thread_ts limit $3`,
+      [appId, now, limit],
+    );
+    return result.rows;
+  }
+
+  async findDueSlackThreadStatus(target: SlackThreadStatusKey, now: Date) {
+    const result = await query<SlackThreadStatusTask & QueryRow>(
+      this.pool,
+      `select connection_id as "connectionId", channel_id as "channelId", thread_ts as "threadTs",
+              revision, processing_attempted as "processingAttempted"
+       from slack_thread_statuses where connection_id = $1 and channel_id = $2 and thread_ts = $3
+         and scheduled_at <= $4 and (retry_after is null or retry_after <= $4)`,
+      [...slackThreadStatusKeyParameters(target), now],
+    );
+    return result.rows[0];
+  }
+
+  async markSlackThreadProcessingAttempt(target: SlackThreadStatusKey) {
+    await query(
+      this.pool,
+      `update slack_thread_statuses set processing_attempted = true
+       where connection_id = $1 and channel_id = $2 and thread_ts = $3`,
+      slackThreadStatusKeyParameters(target),
+    );
+  }
+
+  async settleSlackThreadStatus(task: SlackThreadStatusTask, next: Date | null) {
+    const parameters = [...slackThreadStatusKeyParameters(task), task.revision];
+    const match = "connection_id = $1 and channel_id = $2 and thread_ts = $3 and revision = $4";
+    if (next === null) {
+      await query(this.pool, `delete from slack_thread_statuses where ${match}`, parameters);
+    } else {
+      await query(
+        this.pool,
+        `update slack_thread_statuses set scheduled_at = $5, retry_after = null where ${match}`,
+        [...parameters, next],
+      );
+    }
+  }
+
+  async deferSlackThreadStatus(target: SlackThreadStatusKey, until: Date) {
+    await query(
+      this.pool,
+      `update slack_thread_statuses set retry_after = $4
+       where connection_id = $1 and channel_id = $2 and thread_ts = $3`,
+      [...slackThreadStatusKeyParameters(target), until],
+    );
   }
 
   async findTriggerRunsByProviderEventReceiptId(providerEventReceiptId: string) {
@@ -4500,6 +4576,10 @@ async function lockValidProjectRevision(
   if (revision === undefined) throw new Error("configuration revision not found");
   if (revision.validation_errors !== null) throw new Error("invalid configuration revision");
   return revision;
+}
+
+function slackThreadStatusKeyParameters(target: SlackThreadStatusKey) {
+  return [target.connectionId, target.channelId, target.threadTs];
 }
 
 async function query<T extends QueryRow = QueryRow>(

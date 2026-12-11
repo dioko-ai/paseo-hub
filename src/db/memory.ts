@@ -8,6 +8,8 @@ import type {
   AgentExecutionRecord,
   SlackPostedThread,
   SlackThreadRunTarget,
+  SlackThreadStatusKey,
+  SlackThreadStatusTask,
   AgentExecutionOutputAttempt,
   AgentExecutionHubAcknowledgementInput,
   AgentExecutionHubAcknowledgements,
@@ -273,6 +275,10 @@ class MemoryDatabase implements Database {
   private readonly githubConnections = new Map<number, GitHubConnectionRecord>();
   private readonly discordConnections = new Map<string, DiscordConnectionRecord>();
   private readonly slackConnections = new Map<string, SlackConnectionRecord>();
+  private readonly slackThreadStatuses = new Map<
+    string,
+    SlackThreadStatusTask & { scheduledAt: Date; retryAfter: Date | null }
+  >();
   private readonly linearConnections = new Map<string, LinearConnectionRecord>();
   private readonly organizationIds: Set<string>;
 
@@ -434,6 +440,81 @@ class MemoryDatabase implements Database {
         return true;
     }
     return false;
+  }
+
+  async scheduleSlackThreadStatus(target: SlackThreadStatusKey, now: Date, create: boolean) {
+    if (!this.slackConnections.has(target.connectionId)) return;
+    const key = slackThreadStatusKey(target);
+    const existing = this.slackThreadStatuses.get(key);
+    if (existing === undefined) {
+      if (create) {
+        this.slackThreadStatuses.set(key, {
+          ...target,
+          revision: 0,
+          processingAttempted: false,
+          scheduledAt: now,
+          retryAfter: null,
+        });
+      }
+      return;
+    }
+    existing.scheduledAt = now < existing.scheduledAt ? now : existing.scheduledAt;
+    existing.revision += 1;
+  }
+
+  async listDueSlackThreadStatuses(appId: string, now: Date, limit: number) {
+    const results: SlackThreadRunTarget[] = [];
+    const sorted = [...this.slackThreadStatuses.values()].sort(
+      (left, right) => left.scheduledAt.getTime() - right.scheduledAt.getTime(),
+    );
+    for (const entry of sorted) {
+      if (results.length >= limit) break;
+      if (entry.scheduledAt > now) break;
+      if (entry.retryAfter !== null && entry.retryAfter > now) continue;
+      const connection = this.slackConnections.get(entry.connectionId);
+      if (connection?.providerApplicationId !== appId) continue;
+      results.push({
+        connectionId: entry.connectionId,
+        organizationId: connection.organizationId,
+        teamId: connection.teamId,
+        channelId: entry.channelId,
+        threadTs: entry.threadTs,
+        includeLegacyTargets: connection.legacy === true,
+      });
+    }
+    return results;
+  }
+
+  async findDueSlackThreadStatus(target: SlackThreadStatusKey, now: Date) {
+    const entry = this.slackThreadStatuses.get(slackThreadStatusKey(target));
+    if (
+      entry === undefined ||
+      entry.scheduledAt > now ||
+      (entry.retryAfter !== null && entry.retryAfter > now)
+    )
+      return undefined;
+    return { ...entry };
+  }
+
+  async markSlackThreadProcessingAttempt(target: SlackThreadStatusKey) {
+    const entry = this.slackThreadStatuses.get(slackThreadStatusKey(target));
+    if (entry !== undefined) entry.processingAttempted = true;
+  }
+
+  async settleSlackThreadStatus(task: SlackThreadStatusTask, next: Date | null) {
+    const key = slackThreadStatusKey(task);
+    const entry = this.slackThreadStatuses.get(key);
+    if (entry?.revision !== task.revision) return;
+    if (next === null) this.slackThreadStatuses.delete(key);
+    else {
+      entry.scheduledAt = next;
+      entry.retryAfter = null;
+    }
+  }
+
+  async deferSlackThreadStatus(target: SlackThreadStatusKey, until: Date) {
+    const entry = this.slackThreadStatuses.get(slackThreadStatusKey(target));
+    if (entry !== undefined) entry.retryAfter = until;
   }
 
   async findTriggerRunsByProviderEventReceiptId(providerEventReceiptId: string) {
@@ -3775,6 +3856,10 @@ function attachmentSourceKey(
   sourceId: string,
 ): string {
   return `${providerEventReceiptId}:${provider}:${sourceId}`;
+}
+
+function slackThreadStatusKey(target: SlackThreadStatusKey) {
+  return JSON.stringify([target.connectionId, target.channelId, target.threadTs]);
 }
 
 function matchesSlackThread(

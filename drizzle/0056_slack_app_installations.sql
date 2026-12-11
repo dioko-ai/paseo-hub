@@ -38,4 +38,12 @@ SELECT "provider_application_id", "configuration_version", "activated_at", true
 FROM "runtime_provider_activation"
 WHERE "provider" = 'slack';
 --> statement-breakpoint
+-- A direct upgrade can have saved credentials without an activation from an intermediate startup.
+INSERT INTO "runtime_slack_app_activation" ("app_id", "configuration_version", "activated_at", "legacy")
+SELECT "app_id", "version", "verified_at", true
+FROM "runtime_slack_app_configuration"
+WHERE NOT EXISTS (
+  SELECT 1 FROM "runtime_provider_activation" WHERE "provider" = 'slack'
+);
+--> statement-breakpoint
 UPDATE "slack_connections" SET "legacy" = true;

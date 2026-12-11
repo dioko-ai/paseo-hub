@@ -748,13 +748,21 @@ interface TriggerRunEvidence {
   createdAt: Date;
 }
 
-export interface SlackThreadRunTarget {
-  organizationId: string;
+export interface SlackThreadStatusKey {
   connectionId: string;
-  teamId: string;
   channelId: string;
   threadTs: string;
+}
+
+export interface SlackThreadRunTarget extends SlackThreadStatusKey {
+  organizationId: string;
+  teamId: string;
   includeLegacyTargets: boolean;
+}
+
+export interface SlackThreadStatusTask extends SlackThreadStatusKey {
+  processingAttempted: boolean;
+  revision: number;
 }
 
 export interface AcceptedTriggerRunRecord extends TriggerRunEvidence {
@@ -1282,6 +1290,23 @@ export interface Database {
   ): Promise<{ run: RejectedTriggerRunRecord; created: boolean }>;
   findTriggerRunById(id: string): Promise<TriggerRunRecord | undefined>;
   hasActiveSlackThreadRun(target: SlackThreadRunTarget): Promise<boolean>;
+  scheduleSlackThreadStatus(
+    target: SlackThreadStatusKey,
+    now: Date,
+    create: boolean,
+  ): Promise<void>;
+  listDueSlackThreadStatuses(
+    appId: string,
+    now: Date,
+    limit: number,
+  ): Promise<SlackThreadRunTarget[]>;
+  findDueSlackThreadStatus(
+    target: SlackThreadStatusKey,
+    now: Date,
+  ): Promise<SlackThreadStatusTask | undefined>;
+  markSlackThreadProcessingAttempt(target: SlackThreadStatusKey): Promise<void>;
+  settleSlackThreadStatus(task: SlackThreadStatusTask, next: Date | null): Promise<void>;
+  deferSlackThreadStatus(target: SlackThreadStatusKey, until: Date): Promise<void>;
   findTriggerRunsByProviderEventReceiptId(
     providerEventReceiptId: string,
   ): Promise<TriggerRunRecord[]>;

@@ -22,6 +22,7 @@ import type { GitHubReactionClient } from "../triggers/github/provider.js";
 import { createGitHubTriggerProvider } from "../triggers/github/provider.js";
 import type { SlackBotClient } from "../triggers/slack/client.js";
 import { createSlackTriggerProvider } from "../triggers/slack/provider.js";
+import { createSlackThreadStatus } from "../triggers/slack/thread-status.js";
 import type { TriggerProvider } from "../triggers/index.js";
 import { createDurableWorkflowHandler } from "./engine.js";
 
@@ -141,7 +142,8 @@ describe("workflow-owned provider reactions", () => {
     });
     const organizationId = `org-reactions-${randomUUID()}`;
     const now = new Date();
-    const database = createMemoryDatabase({ organizationIds: [organizationId], now: () => now });
+    const database = slackStatusDatabase(organizationId, () => now);
+    const statusWorker = createSlackThreadStatus({ database, appId: "A1", client, now: () => now });
     const { project, revision, store } = await createActiveProjectConfiguration(
       database,
       {
@@ -178,6 +180,8 @@ describe("workflow-owned provider reactions", () => {
     const provider = createSlackTriggerProvider({
       configurationStoreForProject: () => store,
       botUserIdForWorkspace: async () => "UBOT",
+      scheduleThreadStatus: (target, create) =>
+        statusWorker.schedule({ ...target, connectionId: SLACK_CONNECTION_ID }, create),
       client,
     });
     const lifecycle = createDaemonDispatchLifecycle({
@@ -203,7 +207,7 @@ describe("workflow-owned provider reactions", () => {
 
     const receiptId = randomUUID();
     try {
-      const enqueuePromise = engine.enqueue({
+      await engine.enqueue({
         organizationId,
         projectId: project.id,
         configurationRevisionId: revision.id,
@@ -230,21 +234,27 @@ describe("workflow-owned provider reactions", () => {
         },
       });
 
+      const pendingStatus = statusWorker.processAvailable();
       await statusStarted;
       const workerPromise = engine.processAvailable();
       await waitFor(async () => {
         const [run] = await database.findTriggerRunsByProviderEventReceiptId(receiptId);
         return run?.status === "succeeded" ? run : undefined;
       });
-      // Give any unserialized terminal notification a chance to run before releasing the processing call.
-      await new Promise<void>((resolve) => setImmediate(resolve));
+      await waitFor(async () => {
+        const [run] = await database.findTriggerRunsByProviderEventReceiptId(receiptId);
+        return run?.outcome === "accepted" && run.terminalNotificationDeliveredAt !== null
+          ? run
+          : undefined;
+      });
       allowStatusToFinish();
 
-      await enqueuePromise;
+      await pendingStatus;
       await workerPromise;
       await engine.processAvailable();
       await engine.stop();
       await lifecycle.stop();
+      await statusWorker.processAvailable();
 
       const [run] = await database.findTriggerRunsByProviderEventReceiptId(receiptId);
       assert.ok(run?.outcome === "accepted");
@@ -278,7 +288,8 @@ describe("workflow-owned provider reactions", () => {
     });
     const organizationId = `org-reactions-${randomUUID()}`;
     const now = new Date();
-    const database = createMemoryDatabase({ organizationIds: [organizationId], now: () => now });
+    const database = slackStatusDatabase(organizationId, () => now);
+    const statusWorker = createSlackThreadStatus({ database, appId: "A1", client, now: () => now });
     const tokenVerifier = `verifier-${randomUUID()}`;
     await database.issueEnrollmentToken({
       id: randomUUID(),
@@ -347,6 +358,8 @@ describe("workflow-owned provider reactions", () => {
     const provider = createSlackTriggerProvider({
       configurationStoreForProject: () => store,
       botUserIdForWorkspace: async () => "UBOT",
+      scheduleThreadStatus: (target, create) =>
+        statusWorker.schedule({ ...target, connectionId: SLACK_CONNECTION_ID }, create),
       client,
     });
     const connection: DaemonConnection = {
@@ -389,7 +402,7 @@ describe("workflow-owned provider reactions", () => {
 
     const slackReceiptId = randomUUID();
     try {
-      const enqueuePromise = engine.enqueue({
+      await engine.enqueue({
         organizationId,
         projectId: project.id,
         configurationRevisionId: revision.id,
@@ -415,6 +428,7 @@ describe("workflow-owned provider reactions", () => {
           attachments: [],
         },
       });
+      const pendingStatus = statusWorker.processAvailable();
       await statusStarted;
 
       const { run: manualRun } = await database.createAcceptedTriggerRun({
@@ -449,13 +463,14 @@ describe("workflow-owned provider reactions", () => {
       await waitForTerminalRun(database, manualRun.id);
 
       allowStatusToFinish();
-      await enqueuePromise;
+      await pendingStatus;
       await completeStep(database, lifecycle, slackRun.id, "first");
       await engine.processAvailable();
       await waitForTerminalRun(database, slackRun.id);
       await engine.processAvailable();
       await engine.stop();
       await lifecycle.stop();
+      await statusWorker.processAvailable();
 
       assert.deepEqual(visibleSlackStatus(client), []);
       assert.deepEqual(client.statuses, ["processing", "active"]);
@@ -502,22 +517,52 @@ function createDiscordReactionFixture() {
   };
 }
 
+const SLACK_CONNECTION_ID = "slack-installation-for-workflow-reactions";
+
+function slackStatusDatabase(organizationId: string, now = () => new Date()) {
+  return createMemoryDatabase({
+    now,
+    organizationIds: [organizationId],
+    slackConnections: [
+      {
+        id: SLACK_CONNECTION_ID,
+        organizationId,
+        slug: "slack",
+        teamId: "T1",
+        teamName: "Slack",
+        botUserId: "UBOT",
+        botAccessToken: "fixture",
+        scopes: [],
+        providerApplicationId: "A1",
+        legacy: true,
+      },
+    ],
+  });
+}
+
 function createSlackReactionFixture() {
   const client = new RecordingSlackClient();
+  const organizationId = "org-reactions";
+  const database = slackStatusDatabase(organizationId);
+  const statusWorker = createSlackThreadStatus({ database, appId: "A1", client });
   const provider = createSlackTriggerProvider({
-    configurationStoreForProject: () =>
-      new ProjectConfigurationStore(createMemoryDatabase(), "unused"),
+    configurationStoreForProject: () => new ProjectConfigurationStore(database, "unused"),
     botUserIdForWorkspace: async () => "bot-1",
+    scheduleThreadStatus: (target, create) =>
+      statusWorker.schedule({ ...target, connectionId: SLACK_CONNECTION_ID }, create),
     client,
   });
   return {
     provider,
+    organizationId,
+    database,
+    drainStatus: statusWorker.processAvailable,
     triggerContext: {
       provider: "slack",
       target: {
         provider: "slack",
         organizationId: "org-reactions",
-        teamId: "team-1",
+        teamId: "T1",
         channelId: "channel-1",
         threadTs: "1700000000.000001",
         messageTs: "1700000000.000001",
@@ -527,7 +572,7 @@ function createSlackReactionFixture() {
     outputContext: {
       provider: "slack",
       organizationId: "org-reactions",
-      teamId: "team-1",
+      teamId: "T1",
       channelId: "channel-1",
       threadTs: "1700000000.000001",
       messageTs: "1700000000.000001",
@@ -580,14 +625,18 @@ async function runTwoStepWorkflow<
     provider: TriggerProvider<Name, TriggerContext, OutputContext, MaterializedContext>;
     triggerContext: unknown;
     outputContext: unknown;
+    organizationId?: string;
+    database?: Database;
+    drainStatus?: () => Promise<void>;
     visible: () => readonly string[];
     calls: () => Calls;
   },
   options: WorkflowScenarioOptions = {},
 ) {
   let now = new Date();
-  const organizationId = `org-reactions-${randomUUID()}`;
-  const database = createMemoryDatabase({ organizationIds: [organizationId], now: () => now });
+  const organizationId = input.organizationId ?? `org-reactions-${randomUUID()}`;
+  const database =
+    input.database ?? createMemoryDatabase({ organizationIds: [organizationId], now: () => now });
   const tokenVerifier = `verifier-${randomUUID()}`;
   await database.issueEnrollmentToken({
     id: randomUUID(),
@@ -712,6 +761,7 @@ async function runTwoStepWorkflow<
   try {
     const acceptedState = await lifecycle.notifyWorkflowRunAccepted(run);
     await database.setWorkflowRunReactionState(run.id, acceptedState);
+    await input.drainStatus?.();
     await engine.processAvailable();
     if (options.skipAllSteps === true) {
       await waitForTerminalRun(database, run.id);
@@ -742,6 +792,7 @@ async function runTwoStepWorkflow<
     await new Promise<void>((resolve) => setImmediate(resolve));
     await engine.stop();
     await lifecycle.stop();
+    await input.drainStatus?.();
     const terminalRun = await database.findTriggerRunById(run.id);
     if (terminalRun?.outcome !== "accepted") throw new Error("accepted workflow run not found");
     return {

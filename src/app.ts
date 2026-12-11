@@ -47,6 +47,7 @@ import {
 } from "./triggers/manual/source.js";
 import { createManualRunProvider } from "./triggers/manual/provider.js";
 import { OrganizationTriggerStore } from "./triggers/store.js";
+import { parseTriggerDocument } from "./triggers/configuration/index.js";
 import { DaemonRegistration, type OrganizationDaemonScope } from "./daemons/registration.js";
 import { CliAuthorizations } from "./cli-authorizations/index.js";
 import type { BrowserOrganizationAccess } from "./auth/browser-organization-access.js";
@@ -398,6 +399,10 @@ function createAppPublicOperations(
     {
       triggerForOrganization: (organizationId) => {
         const store = new OrganizationTriggerStore(database, organizationId, daemonAgentValidator);
+        async function findTriggerByDocumentName(yaml: string) {
+          const { name } = parseTriggerDocument(yaml);
+          return (await store.list()).find((trigger) => trigger.name === name);
+        }
         return {
           rotateWebhookSecret: (triggerId) => database.webhooks.rotate(organizationId, triggerId),
           async list() {
@@ -412,14 +417,14 @@ function createAppPublicOperations(
             );
           },
           async validate(yaml) {
-            const prepared = await store.validate(yaml);
+            const existing = await findTriggerByDocumentName(yaml);
+            const revision =
+              existing === undefined ? undefined : await store.activeRevision(existing);
+            const prepared = await store.validate(yaml, revision);
             return { name: prepared.compiled.authored.name };
           },
           async install(input) {
-            const prepared = await store.validate(input.yaml);
-            const existing = (await store.list()).find(
-              ({ name }) => name === prepared.compiled.authored.name,
-            );
+            const existing = await findTriggerByDocumentName(input.yaml);
             const { trigger } = await store.save({
               ...(existing === undefined ? {} : { triggerId: existing.id }),
               yaml: input.yaml,

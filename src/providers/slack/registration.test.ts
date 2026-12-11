@@ -11,6 +11,7 @@ import type {
 } from "../../db/types.js";
 import type { SlackBotClient } from "../../triggers/slack/client.js";
 import {
+  SLACK_REQUIRED_BOT_SCOPES,
   SlackBotVerificationError,
   type SlackConnectionClient,
   type SlackInstallation,
@@ -40,7 +41,7 @@ describe("Slack registration", () => {
     });
 
     assert.equal(registration.connection.name, "slack");
-    assert.equal(registration.sources.length, 1);
+    assert.equal(registration.sources.length, 2);
     assert.equal(registration.triggerProviders.length, 1);
     assert.deepEqual(
       registration.outputs.map((output) => output.type),
@@ -343,6 +344,68 @@ describe("Slack registration", () => {
       }),
       { status: "requiresReauthorization" },
     );
+  });
+
+  it("wakes Slack status after a reply only for the posting installation", async () => {
+    const installation = {
+      id: "slack-a",
+      organizationId: "org",
+      slug: "workspace-a",
+      teamId: "T1",
+      teamName: "Acme",
+      botUserId: "UBOT",
+      botAccessToken: "token-a",
+      scopes: [...SLACK_REQUIRED_BOT_SCOPES],
+      providerApplicationId: "A1",
+    };
+    const database = createMemoryDatabase({
+      slackConnections: [
+        installation,
+        { ...installation, id: "slack-b", slug: "workspace-b", providerApplicationId: "A2" },
+      ],
+    });
+    const root = { channelId: "C1", threadTs: "1.1" };
+    const first = { ...root, connectionId: installation.id };
+    const other = { ...root, connectionId: "slack-b" };
+    const future = new Date(Date.now() + 60_000);
+    await database.scheduleSlackThreadStatus(first, future, true);
+    await database.scheduleSlackThreadStatus(other, future, true);
+
+    const requests: string[] = [];
+    const registration = createSlackRegistration({
+      database,
+      auth: null,
+      applicationBaseUrl: "https://hub.test",
+      publicBaseUrl: "https://hub.test",
+      configuration: slackConfiguration(),
+      fetch: async (input, init) => {
+        requests.push(new Headers(init?.headers).get("authorization") ?? "");
+        const url = input instanceof Request ? input.url : new URL(input).href;
+        assert.equal(url, "https://slack.com/api/chat.postMessage");
+        return Response.json({ ok: true, channel: "C1", ts: "1.2" });
+      },
+    });
+    const reply = registration.outputs[0]?.execute;
+    assert.ok(reply);
+    await reply({
+      agentExecutionId: "slack-execution",
+      toolType: "slack.reply",
+      args: { content: "Progress update" },
+      outputContext: { ...first, organizationId: "org", teamId: "T1" },
+    });
+
+    assert.deepEqual(requests, ["Bearer token-a"]);
+    assert.ok(await database.findDueSlackThreadStatus(first, new Date()));
+    assert.equal(await database.findDueSlackThreadStatus(other, new Date()), undefined);
+
+    const separateThread = { ...first, threadTs: "2.1" };
+    await reply({
+      agentExecutionId: "slack-execution",
+      toolType: "slack.reply",
+      args: { content: "Separate thread" },
+      outputContext: { ...separateThread, organizationId: "org", teamId: "T1" },
+    });
+    assert.equal(await database.findDueSlackThreadStatus(separateThread, future), undefined);
   });
 
   it("does not lend a rebound workspace token to an older organization execution", async () => {

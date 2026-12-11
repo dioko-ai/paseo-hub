@@ -1,3 +1,4 @@
+import { createHmac } from "node:crypto";
 import { expect } from "@playwright/test";
 import { test } from "./app.js";
 import {
@@ -549,6 +550,30 @@ test("Slack webhooks use the exact built zero-env PGlite HTTPS proxy journey", a
     await expect(page.getByRole("heading", { name: "Install Paseo in Acme" })).toBeVisible();
     await page.getByRole("link", { name: "Accept installation" }).click();
     await surface.slack.expectStatus("Connected");
+
+    await surface.slack.expand();
+    await expect(page.getByText(/Save once Slack marks the URL Verified/u)).toBeVisible();
+    await page.getByRole("button", { name: "Copy Slack Request URL", exact: true }).click();
+    const requestUrl = await page.evaluate(() => navigator.clipboard.readText());
+    expect(requestUrl).toBe(
+      `${origin}/api/integrations/slack/events?appId=${SLACK_WEBHOOK_CREDENTIALS["App ID"]}`,
+    );
+
+    const body = JSON.stringify({ type: "url_verification", challenge: "slack-test-challenge" });
+    const timestamp = String(Math.floor(Date.now() / 1_000));
+    const signature = createHmac("sha256", SLACK_WEBHOOK_CREDENTIALS["Signing Secret"])
+      .update(`v0:${timestamp}:${body}`)
+      .digest("hex");
+    const response = await page.request.post(requestUrl, {
+      data: body,
+      headers: {
+        "content-type": "application/json",
+        "x-slack-request-timestamp": timestamp,
+        "x-slack-signature": `v0=${signature}`,
+      },
+    });
+    expect(response.ok()).toBe(true);
+    expect(await response.json()).toEqual({ challenge: "slack-test-challenge" });
   } finally {
     await session.close();
   }

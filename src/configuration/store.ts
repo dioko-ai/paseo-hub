@@ -786,6 +786,18 @@ function selectTriggerConnections(
   | {
       issue: { path: readonly (string | number)[]; message: string };
     } {
+  const savedConnectionId = trigger.filters?.connectionId;
+  if (provider === "slack" && savedConnectionId !== undefined) {
+    const savedConnection = usage.slack.find(({ id }) => id === savedConnectionId);
+    if (savedConnection !== undefined) return { candidates: [savedConnection] };
+    return {
+      issue: {
+        path: triggerFilterPath(trigger, "connection"),
+        message:
+          "The saved Slack connection is unavailable. Choose a Slack connection to change the app for this trigger.",
+      },
+    };
+  }
   const authoredSlug = trigger.filters?.connection;
   if (authoredSlug !== undefined) {
     const candidates = usage[provider].filter(({ slug }) => slug === authoredSlug);

@@ -1130,6 +1130,25 @@ export const slackConnections = pgTable(
   ],
 );
 
+export const slackThreadStatuses = pgTable(
+  "slack_thread_statuses",
+  {
+    connectionId: uuid("connection_id")
+      .notNull()
+      .references(() => slackConnections.id, { onDelete: "cascade" }),
+    channelId: text("channel_id").notNull(),
+    threadTs: text("thread_ts").notNull(),
+    scheduledAt: timestamp("scheduled_at", { withTimezone: true }).notNull(),
+    retryAfter: timestamp("retry_after", { withTimezone: true }),
+    revision: integer().notNull().default(0),
+    processingAttempted: boolean("processing_attempted").notNull().default(false),
+  },
+  (table) => [
+    primaryKey({ columns: [table.connectionId, table.channelId, table.threadTs] }),
+    index("slack_thread_statuses_scheduled_idx").on(table.scheduledAt),
+  ],
+);
+
 /**
  * One OAuth installation per Linear workspace. Tokens belong to the Hub organization, never to
  * an individual Paseo project; project-scoped trigger routes select the Linear project later.

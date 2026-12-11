@@ -18,7 +18,11 @@ import { DatabaseUnavailableError } from "../../db/errors.js";
 import type { BindSlackConnectionInput, Database, SlackConnectionRecord } from "../../db/types.js";
 import { reportFailure } from "../../failures/index.js";
 import { createSlackBotClient, type SlackBotClient } from "../../triggers/slack/client.js";
-import { createSlackTriggerProvider } from "../../triggers/slack/provider.js";
+import {
+  createSlackTriggerProvider,
+  type SlackOutputContext,
+} from "../../triggers/slack/provider.js";
+import { createSlackThreadStatus } from "../../triggers/slack/thread-status.js";
 import { organizationBillingUrl } from "../../triggers/failure-notice.js";
 import { createSlackAttachmentResolver } from "../../triggers/slack/attachments.js";
 import { createSlackReplyExecutor } from "../../triggers/slack/reply.js";
@@ -33,29 +37,6 @@ import {
   type SlackInstallation,
   SlackBotVerificationError,
 } from "./client.js";
-
-// Advisory locks hold a connection while the status update also queries for its bot token.
-// Limit the number of lock holders and waiters so status traffic leaves pool capacity.
-const MAX_SLACK_STATUS_LOCKS = 3;
-const slackStatusLocks = new Set<Promise<void>>();
-
-async function withSlackStatusCapacity<T>(update: () => Promise<T>): Promise<T> {
-  while (slackStatusLocks.size >= MAX_SLACK_STATUS_LOCKS) {
-    await Promise.race(slackStatusLocks);
-  }
-
-  const result = update();
-  const settled = result.then(
-    () => undefined,
-    () => undefined,
-  );
-  slackStatusLocks.add(settled);
-  try {
-    return await result;
-  } finally {
-    slackStatusLocks.delete(settled);
-  }
-}
 
 export type SlackRegistrationConfiguration =
   | {
@@ -173,6 +154,32 @@ export function createSlackRegistration(
         )?.botAccessToken,
       ...(options.fetch === undefined ? {} : { fetch: options.fetch }),
     });
+  const threadStatus = createSlackThreadStatus({
+    database,
+    appId: configuration.appId,
+    client: bot,
+  });
+  const scheduleThreadStatus = async (
+    target: Pick<SlackOutputContext, "organizationId" | "teamId" | "channelId" | "threadTs"> & {
+      connectionId?: string | undefined;
+    },
+    create: boolean,
+  ) => {
+    if (bot.setThreadStatus === undefined) return;
+    const binding = await findSlackBindingForOrganization(
+      database,
+      target.organizationId,
+      target.teamId,
+      configuration.appId,
+      target.connectionId,
+    );
+    if (binding === undefined) return;
+    await threadStatus.schedule(
+      { connectionId: binding.id, channelId: target.channelId, threadTs: target.threadTs },
+      create,
+    );
+  };
+
   const connection =
     options.auth === null
       ? slackConnectionStatus(true)
@@ -201,38 +208,7 @@ export function createSlackRegistration(
       ({ configurationStoreForProject, attachments }) =>
         createSlackTriggerProvider({
           configurationStoreForProject,
-          withThreadStatus: async (target, processing, update) => {
-            const binding = await findSlackBindingForOrganization(
-              database,
-              target.organizationId,
-              target.teamId,
-              configuration.appId,
-              target.connectionId,
-            );
-            if (binding === undefined) return false;
-            const thread = {
-              organizationId: binding.organizationId,
-              connectionId: binding.id,
-              teamId: binding.teamId,
-              channelId: target.channelId,
-              threadTs: target.threadTs,
-              includeLegacyTargets: binding.legacy === true,
-            };
-            const key = JSON.stringify([
-              "slack-thread-status",
-              thread.organizationId,
-              thread.connectionId,
-              thread.channelId,
-              thread.threadTs,
-            ]);
-            return withSlackStatusCapacity(() =>
-              database.withAdvisoryLock(key, async () => {
-                if (!processing && (await database.hasActiveSlackThreadRun(thread))) return false;
-                await update();
-                return true;
-              }),
-            );
-          },
+          scheduleThreadStatus,
           billingUrlForOrganization: (organizationId) =>
             organizationBillingUrl(database, options.publicBaseUrl!, organizationId),
           ...(attachments === undefined ? {} : { attachments }),
@@ -265,16 +241,36 @@ export function createSlackRegistration(
           client: bot,
         }),
     ],
-    sources: [events],
+    sources: [events, threadStatus.source],
     integrationTools: {
-      slack: createSlackIntegrationTools(database, configuration.appId, options.fetch),
+      slack: createSlackIntegrationTools(
+        database,
+        configuration.appId,
+        options.fetch,
+        async (target) => {
+          try {
+            await threadStatus.schedule(target, false);
+          } catch (error) {
+            reportSlackStatusSchedulingFailure(error);
+          }
+        },
+      ),
     },
     outputs: [
       {
         type: "slack.reply",
         tool: replyOutputTool,
         available: outputContextProvider("slack"),
-        execute: createSlackReplyExecutor({ client: bot }),
+        execute: createSlackReplyExecutor({
+          client: bot,
+          afterReply: async (target) => {
+            try {
+              await scheduleThreadStatus(target, false);
+            } catch (error) {
+              reportSlackStatusSchedulingFailure(error);
+            }
+          },
+        }),
       },
     ],
     requests:
@@ -282,6 +278,14 @@ export function createSlackRegistration(
     attachment: { provider: "slack", resolve: createSlackAttachmentResolver(bot) },
     slackDelivery: { status: () => events.status(), retry: () => events.retry() },
   };
+}
+
+function reportSlackStatusSchedulingFailure(error: unknown) {
+  reportFailure(error, {
+    operation: "slack.thread.status.schedule",
+    component: "triggers",
+    provider: "slack",
+  });
 }
 
 function slackSocketOptions(

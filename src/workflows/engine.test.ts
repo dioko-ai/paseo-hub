@@ -38,7 +38,6 @@ import {
 import { notifyAgentExecutionCompleted } from "../triggers/lifecycle.js";
 import { runWithFailureTracking } from "../failures/index.js";
 import { createSlackBotClient } from "../triggers/slack/client.js";
-import { createSlackTriggerProvider } from "../triggers/slack/provider.js";
 import { createLogger } from "../logger.js";
 import { assertOneFailure, FailureLogStream } from "../test-utils/failure-logs.js";
 
@@ -2461,8 +2460,8 @@ function readUnknownArray(value: unknown): readonly unknown[] | undefined {
 }
 
 /**
- * One accepted run whose terminal notification goes through the real Slack provider and Web API
- * client. `respond` answers calls to clear the Slack processing status.
+ * Exercise generic workflow terminal-notification retries with real typed errors from the
+ * Slack Web API client. Slack thread status itself uses its own durable status reconciler.
  */
 async function slackTerminalDelivery(
   respond: () => Response,
@@ -2491,13 +2490,7 @@ async function slackTerminalDelivery(
       return respond();
     },
   });
-  const provider = createSlackTriggerProvider({
-    configurationStoreForProject: () => {
-      throw new Error("not used for terminal delivery");
-    },
-    botUserIdForWorkspace: async () => "U-BOT",
-    client,
-  });
+
   const target = {
     provider: "slack" as const,
     organizationId: "org-1",
@@ -2517,15 +2510,7 @@ async function slackTerminalDelivery(
       dispatchLaunchMachineIntent: async () => {
         throw new Error("all steps skipped");
       },
-      onWorkflowRunAccepted: async () => ({ status: "processing" }),
-      onWorkflowRunTerminal: (run) =>
-        notifyAgentExecutionCompleted({
-          provider,
-          triggerContext: { provider: "slack", target },
-          outputContext: target,
-          result: { status: "succeeded" },
-          reactionState: run.outcome === "accepted" ? run.reactionState : null,
-        }),
+      onWorkflowRunTerminal: async () => client.setThreadStatus?.({ ...target, processing: false }),
     });
   let { handler, engine } = start();
   await handler(fixture.trigger("run"));

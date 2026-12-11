@@ -28,7 +28,7 @@ const webhookManifestSchema = z.object({
     redirect_urls: z.array(z.string()),
     scopes: z.object({ bot: z.array(z.string()) }),
   }),
-  settings: z.object({ event_subscriptions: z.object({ request_url: z.string() }) }),
+  settings: z.object({ event_subscriptions: z.object({ request_url: z.string().optional() }) }),
 });
 
 function stepText(step: GuideStep): string {
@@ -42,9 +42,14 @@ test("Slack manifests declare an agent and request the Hub and Slack agent scope
   assert.deepEqual(manifest.oauth_config.redirect_urls, [
     `${ORIGIN}/api/integrations/slack/callback`,
   ]);
+  assert.equal(manifest.settings.event_subscriptions.request_url, undefined);
+  const eventsPath = "/api/integrations/slack/events?appId=A123";
+  const installedManifest = webhookManifestSchema.parse(
+    load(slackManifest(ORIGIN, "webhook", eventsPath)),
+  );
   assert.equal(
-    manifest.settings.event_subscriptions.request_url,
-    `${ORIGIN}/api/integrations/slack/events`,
+    installedManifest.settings.event_subscriptions.request_url,
+    `${ORIGIN}${eventsPath}`,
   );
   const socket = z
     .object({

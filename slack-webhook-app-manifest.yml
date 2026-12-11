@@ -20,7 +20,8 @@ oauth_config:
       - users:read
 settings:
   event_subscriptions:
-    request_url: https://hub.example.com/api/integrations/slack/events
+    # After OAuth, copy this app's Request URL from Instance → Apps.
+    # Set it in Slack under Event Subscriptions and save after Slack verifies it.
     bot_events:
       - app_mention
       - message.channels

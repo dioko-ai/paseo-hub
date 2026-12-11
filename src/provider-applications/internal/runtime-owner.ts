@@ -1,6 +1,7 @@
 import type { AuthServer } from "../../auth/server.js";
 import { createHash } from "node:crypto";
 import {
+  connectionAccess,
   connectionActionFailure,
   manageConnectionAccess,
   requiredConnectionId,
@@ -699,27 +700,24 @@ export class DynamicProviderRuntime implements ProviderRuntimeOwner {
     const rejected = this.options.auth.rejectCookieMutation(request);
     if (rejected !== undefined) return rejected;
     try {
-      if (this.slackApps.size === 0) {
-        const active = this.legacySlackSlot()?.active;
-        return (
-          (await active?.registration.connection.actions["disconnect"]?.(request)) ??
-          Response.json({ error: "provider_not_configured" }, { status: 409 })
-        );
-      }
-      const { tenant } = await manageConnectionAccess(
+      const access = await manageConnectionAccess(
         this.options.auth,
         this.options.database,
         request,
       );
-      const active = await this.slackForConnection(
-        tenant.organization.id,
-        requiredConnectionId(request),
-      );
+      const connectionId = requiredConnectionId(request);
+      const active = await this.slackForConnection(access.tenant.organization.id, connectionId);
       const disconnect = active?.registration.connection.actions["disconnect"];
-      if (active === undefined || disconnect === undefined) {
-        return Response.json({ error: "provider_not_configured" }, { status: 409 });
+      if (active !== undefined && disconnect !== undefined) {
+        return await this.withLease(active, () => disconnect(request));
       }
-      return await this.withLease(active, () => disconnect(request));
+      // The database still enforces ownership and session authority without an active Slack app.
+      await this.options.database.disconnectConnection(
+        "slack",
+        connectionId,
+        connectionAccess(access),
+      );
+      return Response.json({ disconnected: true });
     } catch (error) {
       return connectionActionFailure(error, "slack", "disconnect");
     }

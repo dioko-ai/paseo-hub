@@ -4,7 +4,7 @@ import { WORKING_CREDENTIALS } from "./helpers/apps.js";
 
 test.describe.configure({ timeout: 150_000 });
 
-test("adds two named Slack apps in one workspace", async ({ hub }) => {
+test("adds two named Slack apps and lets the trigger author choose one", async ({ hub }) => {
   const session = await hub.openAppSetup({
     account: {
       name: "App Operator",
@@ -39,6 +39,15 @@ test("adds two named Slack apps in one workspace", async ({ hub }) => {
       { provider_application_id: "browser-slack-app" },
       { provider_application_id: "browser-slack-deploy-app" },
     ]);
+
+    await page.goto(`${session.origin}/triggers`);
+    await page.getByRole("link", { name: "New trigger", exact: true }).click();
+    const connection = page.getByRole("combobox", { name: "Connection", exact: true });
+    await expect(connection).toContainText("Select a connection");
+    await connection.click();
+    await expect(page.getByRole("option", { name: /Triage Bot · /u })).toBeVisible();
+    await page.getByRole("option", { name: /Deploy Bot · /u }).click();
+    await expect(connection).toContainText("Deploy Bot");
   } finally {
     await session.close();
   }

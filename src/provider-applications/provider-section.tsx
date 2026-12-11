@@ -506,7 +506,15 @@ function summaryRows(
   if (guide.provider === "slack" && eventsPath !== undefined) {
     rows.push({
       label: "Request URL",
-      value: <CopyField label="Slack Request URL" value={guideUrl(origin, eventsPath)} />,
+      value: (
+        <div className="grid gap-1.5">
+          <CopyField label="Slack Request URL" value={guideUrl(origin, eventsPath)} />
+          <p className="text-sm text-muted-foreground">
+            In this app’s Slack settings, open Event Subscriptions, enable events, and paste this
+            URL. Save once Slack marks the URL Verified
+          </p>
+        </div>
+      ),
     });
   }
   rows.push({
