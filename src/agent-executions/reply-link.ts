@@ -1,24 +1,8 @@
 import { markdownLanguage } from "@codemirror/lang-markdown";
 
-export function withExecutionLink(
-  content: string,
-  url: string | undefined,
-  syntax: "markdown" | "slack" = "markdown",
-): string {
-  if (url === undefined) return content;
-  const hasLink = syntax === "slack" ? hasSlackLink : hasMarkdownLink;
-  if (content.includes(url) && hasLink(content, url)) return content;
-  const footer = syntax === "slack" ? `<${url}|Open in Paseo>` : `[Open in Paseo](${url})`;
-  return `${content.trimEnd()}\n\n${footer}`;
-}
-
-function hasSlackLink(content: string, url: string): boolean {
-  const text = content.replace(/(?<!`)(`+)(?!`)[\s\S]*?(?<!`)\1(?!`)/gu, "");
-  return (
-    text
-      .match(/https?:\/\/[^\s<>"|`\])]+/gu)
-      ?.some((candidate) => candidate.replace(/[.,;!:?]+$/u, "") === url) ?? false
-  );
+export function withExecutionLink(content: string, url: string | undefined): string {
+  if (url === undefined || (content.includes(url) && hasMarkdownLink(content, url))) return content;
+  return `${content.trimEnd()}\n\n[Open in Paseo](${url})`;
 }
 
 function hasMarkdownLink(content: string, url: string): boolean {

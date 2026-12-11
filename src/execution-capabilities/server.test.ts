@@ -709,7 +709,7 @@ describe("execution capability MCP boundary", () => {
     assert.equal(typeof fixture.outbound[0]?.attemptId, "string");
   });
 
-  it("gives the reply executor a shareable link once the daemon agent is attached", async () => {
+  it("omits Slack reply links even after the daemon agent is attached", async () => {
     const fixture = await capabilityFixture(undefined, "succeeded", 2);
     const reply = () =>
       fixture.call("tools/call", {
@@ -721,10 +721,7 @@ describe("execution capability MCP boundary", () => {
     assert.equal(fixture.outbound[0]?.openInPaseoUrl, undefined);
     await fixture.database.attachAgentToExecution(fixture.executionId, randomUUID(), "agent");
     assert.equal(ToolResultSchema.parse((await reply()).result).isError, undefined);
-    assert.equal(
-      fixture.outbound[1]?.openInPaseoUrl,
-      `https://hub.test/open/executions/${fixture.executionId}`,
-    );
+    assert.equal(fixture.outbound[1]?.openInPaseoUrl, undefined);
   });
 
   it("allows replies up to the configured maximum", async () => {
