@@ -3,31 +3,14 @@ import { Button } from "../components/ui/button.js";
 import { Popover, PopoverContent, PopoverTrigger } from "../components/ui/popover.js";
 import { SidebarMenuButton, SidebarMenuItem } from "../components/ui/sidebar.js";
 
-const DISCORD_INVITE = "https://discord.gg/jz8T2uahpH";
-const SUPPORT_EMAIL = "hello@paseo.sh";
-
-/**
- * The two places a Hub user can reach a human. Kept as its own component because it is the only
- * part of Help worth reading twice: the popover around it is a Radix default.
- */
 export function HelpChannels() {
   return (
     <div className="grid gap-2 text-muted-foreground">
-      <p>
-        Join the{" "}
-        <Button asChild variant="link">
-          <a href={DISCORD_INVITE} target="_blank" rel="noreferrer">
-            Paseo Discord
-          </a>
-        </Button>{" "}
-        and ask in #paseo-hub
-      </p>
-      <p>
-        Or email{" "}
-        <Button asChild variant="link">
-          <a href={`mailto:${SUPPORT_EMAIL}`}>{SUPPORT_EMAIL}</a>
-        </Button>
-      </p>
+      <Button asChild variant="link">
+        <a href="https://github.com/dioko-ai/carniceria/issues" target="_blank" rel="noreferrer">
+          Report an issue
+        </a>
+      </Button>
     </div>
   );
 }

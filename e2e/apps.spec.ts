@@ -8,7 +8,7 @@ import {
 } from "./helpers/apps.js";
 import { expectOneFailure, recordsFor, stripAnsi } from "./helpers/logs.js";
 import { SHOTS, type AppSetupSession } from "./helpers/app-evidence.js";
-import type { PaseoHub } from "./helpers/hub.js";
+import type { Carniceria } from "./helpers/hub.js";
 
 // Every journey claims a second, genuinely pristine application beside the fixture's own.
 test.describe.configure({ timeout: 150_000 });
@@ -23,7 +23,7 @@ const OPERATOR = {
 const SAVE = "provider_application.verify_and_save";
 
 async function openSetup(
-  hub: PaseoHub,
+  hub: Carniceria,
   environmentApps?: readonly ("github" | "slack" | "discord" | "linear")[],
 ): Promise<AppSetupSession> {
   return await hub.openAppSetup({
@@ -63,7 +63,7 @@ test("a first account continues to app setup, and skipping it is durable", async
     await expect(
       page
         .getByRole("navigation", { name: "Breadcrumb", exact: true })
-        .getByText("Paseo Hub", { exact: true }),
+        .getByText("Carniceria", { exact: true }),
     ).toBeVisible();
     await surface.shoot(SHOTS, "apps-14-skip-dashboard.desktop");
     // Business as usual once the transition completes: reloading never returns here.
@@ -126,7 +126,7 @@ test("GitHub repository access is set up on plain HTTP while event triggers wait
     // Verified is not green: credentials a provider accepted are not a working integration.
     await github.expectStatus("Verified");
     await github.expectSummary({
-      App: "Paseo Hub",
+      App: "Carniceria",
       Owner: "acme-inc",
       Installations: "None yet",
       Events: "Needs a public HTTPS address",

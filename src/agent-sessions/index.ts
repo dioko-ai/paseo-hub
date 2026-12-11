@@ -95,11 +95,7 @@ export class AgentSessions {
         tools,
         grants: input.intent.tools,
       });
-      if (session && session.compatibility !== compatibility) {
-        throw new AgentSessionError(
-          "Continuation settings differ from the existing agent; use a different key or choose a new agent",
-        );
-      }
+      await this.reconcileExistingSession(session, input, compatibility, startupTimeoutMs);
       if (!session) {
         if (!options) return undefined;
         const token = deriveAgentExecutionCompletionToken(this.secret, `session:${id}`);
@@ -176,6 +172,48 @@ export class AgentSessions {
     return dispatched ?? this.dispatch(input);
   }
 
+  private async reconcileExistingSession(
+    session: AgentSessionRecord | undefined,
+    input: { intent: LaunchMachineIntent; connection: AgentConnection },
+    compatibility: string,
+    startupTimeoutMs: number,
+  ): Promise<void> {
+    if (session === undefined) return;
+    if (session.compatibility !== compatibility) {
+      throw new AgentSessionError(
+        "Continuation settings differ from the existing agent; use a different key or choose a new agent",
+      );
+    }
+    if (
+      session.organizationId !== input.intent.organizationId ||
+      session.daemonId !== input.intent.environment.daemonId
+    ) {
+      throw new AgentSessionError("continuation_host_mismatch");
+    }
+    // Imported sessions retain the original agent ID. The owning host initializes their metadata
+    // before the web service reads their status or changes their settings.
+    if (session.agentId !== null && session.agentId !== session.id) {
+      await input.connection.resume?.(
+        session.agentId,
+        this.currentSessionOptions(session.creationOptions),
+        startupTimeoutMs,
+      );
+    }
+  }
+
+  private currentSessionOptions(options: DaemonCreateAgentOptions): DaemonCreateAgentOptions {
+    const hub = options.mcpServers?.["hub"];
+    if (!hub) return options;
+    const saved = new URL(hub.url);
+    const current = new URL(this.publicBaseUrl);
+    current.pathname = saved.pathname;
+    current.search = saved.search;
+    return {
+      ...options,
+      mcpServers: { ...options.mcpServers, hub: { ...hub, url: current.toString() } },
+    };
+  }
+
   /**
    * Points the execution at the session's agent, restoring the agent when it is archived.
    * A closed or failed agent interrupts only work it already holds: the agent was created for this
@@ -196,7 +234,7 @@ export class AgentSessions {
     await this.database.attachAgentToExecution(input.executionId, agent.daemonId, agent.agentId);
     const state = await input.connection.get(agent.agentId);
     if (state.archivedAt) {
-      await input.connection.restore(agent.workspaceId, startupTimeoutMs);
+      await input.connection.restore(agent.workspaceId, startupTimeoutMs, agent.agentId);
       return "restored";
     }
     if (held && (state.status === "closed" || state.status === "error"))
@@ -291,7 +329,7 @@ export class AgentSessions {
     agentId: string,
     startupTimeoutMs: number,
   ): Promise<() => void> {
-    const unsubscribe = await input.connection.watch(agentId, input.onEvent);
+    const unsubscribe = await input.connection.watch(agentId, input.onEvent, input.executionId);
     try {
       const execution = await this.requireDeliverableExecution(input.executionId);
       const context: string[] = [];
@@ -304,7 +342,7 @@ export class AgentSessions {
       if (grants?.discord?.actions.includes("post")) {
         const url = executionLinkUrl(this.publicBaseUrl, execution);
         if (url !== undefined) {
-          context.push(`When sharing this session in Discord, use [Open in Paseo](${url}).`);
+          context.push(`When sharing this session in Discord, use [View run](${url}).`);
         }
       }
       await input.connection.send(
@@ -333,9 +371,16 @@ export class AgentSessions {
     return this.database.withAdvisoryLock(sessionLock(session), async () => {
       const executions = await this.database.listAgentSessionExecutions(id);
       // A completed arrival cannot stop work belonging to a newer arrival.
-      if (executions.some((item) => item.status === "spawning" || item.status === "running"))
+      const hasOtherWork = executions.some(
+        (item) => item.status === "spawning" || item.status === "running",
+      );
+      if (hasOtherWork) {
+        // Only the Carniceria client scopes interruption to an individual invocation.
+        if (connection.executionScopedControl === true && execution.status === "failed")
+          await connection.control(agentId, workspaceId, "interrupt", execution.id);
         return true;
-      await connection.control(agentId, workspaceId, action);
+      }
+      await connection.control(agentId, workspaceId, action, execution.id, true);
       return true;
     });
   }

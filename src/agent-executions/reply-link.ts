@@ -2,7 +2,7 @@ import { markdownLanguage } from "@codemirror/lang-markdown";
 
 export function withExecutionLink(content: string, url: string | undefined): string {
   if (url === undefined || (content.includes(url) && hasMarkdownLink(content, url))) return content;
-  return `${content.trimEnd()}\n\n[Open in Paseo](${url})`;
+  return `${content.trimEnd()}\n\n[View run in Carniceria](${url})`;
 }
 
 function hasMarkdownLink(content: string, url: string): boolean {

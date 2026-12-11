@@ -1,28 +1,27 @@
-import { z } from "zod";
-import assert from "node:assert/strict";
 import { createHash, randomUUID } from "node:crypto";
-import { createServer } from "node:http";
-import { afterEach, beforeEach, describe, it, vi } from "vitest";
-import { WebSocket, type RawData } from "ws";
+import { once } from "node:events";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { createServer, type IncomingMessage } from "node:http";
+import { afterEach, beforeEach, expect, test, vi } from "vitest";
+import { WebSocket } from "ws";
 import type { DaemonRecord } from "../db/types.js";
-import { HubDaemonHelloSchema } from "../hub/protocol.js";
+import { runHostConnection } from "../host-daemon/connection.js";
+import { HostRunner } from "../host-daemon/runner.js";
 import { createLogger } from "../logger.js";
-import { assertOneFailure, FailureLogStream } from "../test-utils/failure-logs.js";
+import { FailureLogStream } from "../test-utils/failure-logs.js";
 import { DaemonResponseLostError } from "./protocol.js";
 import { ActiveDaemonRegistry, createDaemonUpgradeHandler } from "./registry.js";
-import { DaemonRegistryHarness } from "./test-utils/daemon-registry-harness.js";
+import { DAEMON_ID_HEADER, DAEMON_PROTOCOL_HEADER, DaemonRequestSchema } from "./wire.js";
 
-function rawDataToText(data: RawData): string {
-  if (Array.isArray(data)) return Buffer.concat(data).toString();
-  if (data instanceof ArrayBuffer) return Buffer.from(data).toString();
-  return data.toString();
-}
-
-function daemonRecord(secret: string): DaemonRecord {
+const secret = "daemon-secret";
+function daemonRecord(): DaemonRecord {
   const now = new Date();
   return {
     id: randomUUID(),
-    slug: "negotiation-daemon",
+    slug: "daemon",
     machineId: randomUUID(),
     serverId: randomUUID(),
     daemonPublicKey: "public-key",
@@ -39,440 +38,274 @@ function daemonRecord(secret: string): DaemonRecord {
   };
 }
 
-describe("daemon socket admission during shutdown", () => {
-  it("refuses a daemon whose credential lookup finishes after shutdown begins", async () => {
-    const secret = "daemon-secret";
-    const daemon = daemonRecord(secret);
-    const presence: string[] = [];
-    const registry = new ActiveDaemonRegistry({
-      touchDaemon: async () => undefined,
-      setDaemonPresence: async (_id, value) => {
-        presence.push(value);
-      },
-    });
-    let lookupStarted!: () => void;
-    const lookingUp = new Promise<void>((resolve) => (lookupStarted = resolve));
-    let finishLookup!: () => void;
-    const lookup = new Promise<void>((resolve) => (finishLookup = resolve));
-    const handleUpgrade = createDaemonUpgradeHandler(
-      {
-        findDaemonById: async () => {
-          lookupStarted();
-          await lookup;
-          return daemon;
-        },
-      },
-      registry,
-    );
-    const server = createServer();
-    server.on("upgrade", (request, socket, head) => {
-      void handleUpgrade(request, socket, head);
-    });
-    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
-    const address = server.address();
-    assert(address && typeof address !== "string");
-    const client = new WebSocket(`ws://127.0.0.1:${address.port}/api/daemons/socket`, {
-      headers: { authorization: `Bearer ${secret}`, "x-paseo-daemon-id": daemon.id },
-    });
-    const outcome = new Promise<string>((resolve) => {
-      client.once("open", () => resolve("open"));
-      client.once("unexpected-response", (_request, response) =>
-        resolve(`rejected ${response.statusCode}`),
-      );
-      client.once("error", (error) => resolve(`error ${error.message}`));
-    });
-    await lookingUp;
+let daemon: DaemonRecord;
+let registry: ActiveDaemonRegistry;
+let server: ReturnType<typeof createServer>;
+let url: string;
+let sockets: WebSocket[];
+let logs: FailureLogStream;
+let setPresence: (status: string) => Promise<void>;
+let lookup: () => Promise<DaemonRecord | undefined>;
 
-    await registry.stop();
-    finishLookup();
-
-    try {
-      assert.equal(await outcome, "rejected 503");
-      assert.equal(registry.connection(daemon.id), undefined);
-      assert.deepEqual(presence, []);
-    } finally {
-      client.terminate();
-      await new Promise<void>((resolve) => server.close(() => resolve()));
-    }
-  });
-});
-
-describe("daemon socket protocol negotiation", () => {
-  it.each([
-    {
-      offered: true,
-      expectedProtocol: "1",
-      expectsHello: true,
-      expectsReady: false,
-    },
-    {
-      offered: false,
-      expectedProtocol: undefined,
-      expectsHello: false,
-      expectsReady: true,
-    },
-  ])(
-    "negotiates the standard session only when offered=$offered",
-    async ({ offered, expectedProtocol, expectsHello, expectsReady }) => {
-      const secret = "daemon-secret";
-      const daemon = daemonRecord(secret);
-      const registry = new ActiveDaemonRegistry({
-        touchDaemon: async () => undefined,
-        setDaemonPresence: async () => undefined,
-      });
-      const server = createServer();
-      const handleUpgrade = createDaemonUpgradeHandler(
-        { findDaemonById: async () => daemon },
-        registry,
-      );
-      server.on("upgrade", (request, socket, head) => {
-        void handleUpgrade(request, socket, head);
-      });
-      await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
-      const address = server.address();
-      assert(address && typeof address !== "string");
-      const messages: string[] = [];
-      let negotiatedProtocol: string | string[] | undefined;
-      const client = new WebSocket(`ws://127.0.0.1:${address.port}/api/daemons/socket`, {
-        headers: {
-          authorization: `Bearer ${secret}`,
-          "x-paseo-daemon-id": daemon.id,
-          ...(offered ? { "x-paseo-session-protocol": "1" } : {}),
-        },
-      });
-      client.on("upgrade", (response) => {
-        negotiatedProtocol = response.headers["x-paseo-session-protocol"];
-      });
-      client.on("message", (data: RawData) => {
-        messages.push(rawDataToText(data));
-      });
-      await new Promise<void>((resolve, reject) => {
-        client.once("open", resolve);
-        client.once("error", reject);
-      });
-      const isHello = (message: string) =>
-        HubDaemonHelloSchema.safeParse(JSON.parse(message)).success;
-      if (expectsHello) {
-        // The hello crosses the socket after the client's open event, so wait for it to arrive.
-        await vi.waitFor(() => assert(messages.some(isHello)), { timeout: 5_000 });
-      } else {
-        await new Promise<void>((resolve) => setImmediate(resolve));
-      }
-
-      assert.equal(negotiatedProtocol, expectedProtocol);
-      assert.equal(messages.some(isHello), expectsHello);
-      assert.equal(registry.connection(daemon.id) !== undefined, expectsReady);
-
-      client.close();
-      await new Promise<void>((resolve) => client.once("close", () => resolve()));
-      await registry.stop();
-      await new Promise<void>((resolve) => server.close(() => resolve()));
-    },
+beforeEach(async () => {
+  daemon = daemonRecord();
+  setPresence = async () => {};
+  lookup = async () => daemon;
+  sockets = [];
+  logs = new FailureLogStream();
+  registry = new ActiveDaemonRegistry(
+    { touchDaemon: async () => {}, setDaemonPresence: async (_id, value) => setPresence(value) },
+    undefined,
+    createLogger(logs),
+    15,
   );
+  const upgrade = createDaemonUpgradeHandler({ findDaemonById: () => lookup() }, registry);
+  server = createServer();
+  server.on("upgrade", (request, socket, head) => void upgrade(request, socket, head));
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  const address = server.address();
+  if (!address || typeof address === "string") throw new Error("Expected a TCP address");
+  url = `ws://127.0.0.1:${address.port}/api/daemons/socket`;
 });
 
-describe("daemon socket generations", () => {
-  it("does not expose a physical socket until standard session bootstrap completes", async () => {
-    await daemon.replaceConnection(false);
+afterEach(async () => {
+  for (const socket of sockets) socket.terminate();
+  await registry.stop();
+  await new Promise<void>((resolve) => server.close(() => resolve()));
+});
 
-    assert.equal(daemon.connected(), false);
-    await daemon.completeServerInfo();
-
-    assert.equal(daemon.connected(), true);
+function open(credential = secret, version = "1"): WebSocket {
+  const socket = new WebSocket(url, {
+    headers: {
+      authorization: `Bearer ${credential}`,
+      [DAEMON_ID_HEADER]: daemon.id,
+      [DAEMON_PROTOCOL_HEADER]: version,
+    },
   });
+  sockets.push(socket);
+  socket.on("error", () => {});
+  return socket;
+}
 
-  it("rejects a session whose effective permissions differ from enrollment", async () => {
-    await daemon.replaceConnection(false);
-    await daemon.completeServerInfo([]);
-
-    await daemon.waitUntilCurrentClosed();
-    assert.equal(daemon.connected(), false);
-  });
-
-  it("keeps a legacy daemon connected without sending the standard hello", async () => {
-    await daemon.replaceConnection(false, "legacy");
-
-    assert.equal(daemon.connected(), true);
-  });
-
-  let daemon: DaemonRegistryHarness;
-  let stream: FailureLogStream;
-
-  beforeEach(async () => {
-    stream = new FailureLogStream();
-    daemon = await DaemonRegistryHarness.start(createLogger(stream));
-  });
-
-  afterEach(async () => {
-    await daemon.stop();
-  });
-
-  it("rejects superseded requests before close and keeps the replacement usable", async () => {
-    const oldCreate = await daemon.pendingCreate("old-create");
-
-    const replacement = await daemon.replaceConnection();
-
-    assert.equal(replacement.supersededClosed, false);
-    await assert.rejects(oldCreate.promise, {
-      name: DaemonResponseLostError.name,
-      message: "daemon response was lost",
-    });
-    assert.deepEqual(await daemon.completeCreate("new-create", "agent-new"), {
-      id: "agent-new",
-      workspaceId: "workspace-agent-new",
-      status: "idle",
+function rejectedUpgrade(socket: WebSocket): Promise<IncomingMessage> {
+  return new Promise((resolve) => {
+    socket.once("unexpected-response", (_request, response) => {
+      response.resume();
+      resolve(response);
     });
   });
+}
 
-  it("forwards opaque provider options without a Hub tool policy", async () => {
-    const pending = await daemon.pendingCreate("contract-create");
+async function nextRequest(socket: WebSocket) {
+  const raw = await new Promise<unknown>((resolve) => socket.once("message", resolve));
+  if (!Buffer.isBuffer(raw)) throw new Error("Expected text frame");
+  return DaemonRequestSchema.parse(JSON.parse(raw.toString("utf8")));
+}
 
-    assert.deepEqual(
-      z.record(z.string(), z.unknown()).parse(pending.request["config"])["providerOptions"],
-      {
-        permission: { edit: "ask", bash: "deny" },
-      },
-    );
-    assert.deepEqual(
-      z.record(z.string(), z.unknown()).parse(pending.request["config"])["toolPolicy"],
-      undefined,
-    );
-  });
+function send(socket: WebSocket, value: Record<string, unknown>): void {
+  socket.send(JSON.stringify({ v: 1, ...value }));
+}
 
-  it("delegates provider, model, mode, and structured option validation to the daemon", async () => {
-    const pending = await daemon.pendingAgentValidation("/workspace");
+async function ready(socket = open()) {
+  await once(socket, "open");
+  send(socket, { type: "ready" });
+  await vi.waitFor(() => expect(registry.connection(daemon.id)).toBeDefined());
+  return socket;
+}
 
-    // The daemon resolves the provider catalog of the directory the agent will run in (#209).
-    assert.equal(pending.request["cwd"], "/workspace");
-    assert.equal(pending.request["provider"], "definitely-not-installed");
-    assert.equal(pending.request["model"], "imaginary-model");
-    assert.equal(pending.request["modeId"], "imaginary-mode");
-    assert.deepEqual(pending.request["providerOptions"], { nonsense: true });
-    daemon.respondAgentValidation(pending);
+test.each([
+  ["wrong", "1", 403],
+  [secret, "2", 426],
+])("rejects a credential or protocol mismatch", async (credential, version, status) => {
+  const response = await rejectedUpgrade(open(credential, version));
+  expect(response.statusCode).toBe(status);
+  expect(registry.connection(daemon.id)).toBeUndefined();
+});
 
-    assert.deepEqual(await pending.promise, {
-      valid: false,
-      issues: [
-        { path: ["provider"], message: "provider is unavailable" },
-        {
-          path: ["options", "nonsense"],
-          message: "unrecognized provider option",
-        },
-      ],
-    });
-  });
+test("an enrolled host without execution authority cannot reconnect", async () => {
+  daemon = { ...daemon, permissions: [] };
+  const result = await rejectedUpgrade(open());
+  expect(result.statusCode).toBe(403);
+  expect(registry.dispatchableDaemonIds()).toEqual([]);
+});
 
-  it("reads and refreshes provider capabilities through the Hub execution session", async () => {
-    const refresh = await daemon.pendingProviderRefresh();
-    assert.deepEqual(
-      { cwd: refresh.request["cwd"], providers: refresh.request["providers"] },
-      { cwd: "/workspace", providers: ["codex"] },
-    );
-    daemon.respondProviderRefresh(refresh);
-    await refresh.promise;
+test("waits for the versioned readiness message after authentication", async () => {
+  const socket = open();
+  const upgrade = new Promise<IncomingMessage>((resolve) => socket.once("upgrade", resolve));
+  await once(socket, "open");
+  expect((await upgrade).headers[DAEMON_PROTOCOL_HEADER]).toBe("1");
+  expect(registry.connection(daemon.id)).toBeUndefined();
+  send(socket, { type: "ready" });
+  await vi.waitFor(() => expect(registry.dispatchableDaemonIds()).toEqual([daemon.id]));
+});
 
-    const snapshot = await daemon.pendingProviderSnapshot();
-    daemon.respondProviderSnapshot(snapshot);
+test("rejects requests on a replaced connection and does not expose the old socket", async () => {
+  const first = await ready();
+  const old = registry.connection(daemon.id)!;
+  const request = nextRequest(first);
+  const pending = expect(old.listProjects()).rejects.toBeInstanceOf(DaemonResponseLostError);
+  await request;
+  const replacement = open();
+  await once(replacement, "open");
+  await pending;
+  expect(registry.connection(daemon.id)).toBeUndefined();
+  send(replacement, { type: "ready" });
+  await vi.waitFor(() => expect(registry.connection(daemon.id)?.agents).toBeDefined());
+  const fresh = registry.connection(daemon.id)!;
+  expect(fresh.agents).not.toBe(old.agents);
+  await expect(old.listProjects()).rejects.toBeInstanceOf(DaemonResponseLostError);
+});
 
-    assert.deepEqual((await snapshot.promise).entries, [
-      {
-        provider: "codex",
-        status: "ready",
-        enabled: true,
-        models: [
+test("revocation immediately removes dispatch authority and invalidates pending reads", async () => {
+  const socket = await ready();
+  const connection = registry.connection(daemon.id)!;
+  const closed = once(socket, "close");
+  const request = nextRequest(socket);
+  const pending = expect(connection.readTimeline!(randomUUID(), {})).rejects.toBeInstanceOf(
+    DaemonResponseLostError,
+  );
+  await request;
+  await registry.revoke(daemon);
+  expect(registry.dispatchableDaemonIds()).toEqual([]);
+  await pending;
+  expect((await closed)[0]).toBe(4403);
+});
+
+test("timed-out requests release their slots", async () => {
+  const socket = await ready();
+  const connection = registry.connection(daemon.id)!;
+  const first = nextRequest(socket);
+  await expect(connection.listProjects()).rejects.toBeInstanceOf(DaemonResponseLostError);
+  await first;
+  const second = nextRequest(socket);
+  const projects = connection.listProjects();
+  const { requestId } = await second;
+  send(socket, { type: "response", requestId, result: { ok: true, value: [] } });
+  await expect(projects).resolves.toEqual([]);
+});
+
+test("rejects a replay frame scoped to another execution", async () => {
+  const socket = await ready();
+  const connection = registry.connection(daemon.id)!;
+  const request = nextRequest(socket);
+  const page = connection.readTimeline!(randomUUID(), { after: 2 });
+  const result = expect(page).rejects.toThrow("invalid_daemon_timeline");
+  const { requestId } = await request;
+  send(socket, {
+    type: "response",
+    requestId,
+    result: {
+      ok: true,
+      value: {
+        status: "available",
+        cursor: 3,
+        hasMore: false,
+        live: false,
+        events: [
           {
-            provider: "codex",
-            id: "gpt-5.4",
-            label: "GPT-5.4",
-            thinkingOptions: [{ id: "xhigh", label: "Extra high" }],
+            cursor: 3,
+            executionId: randomUUID(),
+            timestamp: "2026-01-01T00:00:00Z",
+            turnId: null,
+            type: "prompt",
+            text: "canary",
+            source: "host",
           },
         ],
-        modes: [{ id: "full-access", label: "Full access" }],
       },
-    ]);
-  });
-
-  it("lists the projects the daemon has open", async () => {
-    const projects = await daemon.pendingProjectList();
-    daemon.respondProjectList(projects, [
-      {
-        projectId: "project-1",
-        projectDisplayName: "hub",
-        projectCustomName: "Paseo Hub",
-        projectRootPath: "/home/dev/hub",
-        projectKind: "git",
-      },
-      {
-        projectId: "project-2",
-        projectDisplayName: "notes",
-        projectCustomName: null,
-        projectRootPath: "/home/dev/notes",
-        projectKind: "a-kind-added-later",
-      },
-    ]);
-
-    assert.deepEqual(await projects.promise, [
-      { id: "project-1", name: "Paseo Hub", rootPath: "/home/dev/hub" },
-      { id: "project-2", name: "notes", rootPath: "/home/dev/notes" },
-    ]);
-  });
-
-  it.each(["access_denied", "unknown_schema"])(
-    "reads a daemon that answers the project list with %s as offering no projects",
-    async (code) => {
-      const projects = await daemon.pendingProjectList();
-      daemon.rejectRequest(projects, code);
-
-      assert.deepEqual(await projects.promise, []);
     },
-  );
-
-  it("still fails the project list when the daemon breaks while answering it", async () => {
-    const projects = await daemon.pendingProjectList();
-    daemon.rejectRequest(projects, "handler_error");
-
-    await assert.rejects(projects.promise, /daemon refused/u);
   });
+  await result;
+});
 
-  it("asks a legacy daemon for nothing and offers no projects", async () => {
-    await daemon.replaceConnection(false, "legacy");
+test("closes malformed messages without logging their payload", async () => {
+  const socket = await ready();
+  const closed = once(socket, "close");
+  socket.send("invalid-json-with-transcript-canary");
+  expect((await closed)[0]).toBe(4400);
+  expect(logs.text()).not.toContain("transcript-canary");
+});
 
-    assert.deepEqual(await daemon.listProjects(), []);
+test("awaits offline presence on shutdown and refuses late socket admission", async () => {
+  await ready();
+  const states: string[] = [];
+  setPresence = async (state) => {
+    states.push(state);
+  };
+  let resumeLookup: () => void = () => {};
+  let markStarted: () => void = () => {};
+  const gate = new Promise<void>((resolve) => {
+    resumeLookup = resolve;
   });
-
-  it("expires unanswered project list requests without interrupting slow provider refreshes", async () => {
-    const timed = await DaemonRegistryHarness.start(createLogger(stream), 50);
-    try {
-      const refresh = await timed.pendingProviderRefresh();
-      const unanswered = await timed.pendingProjectList();
-
-      await assert.rejects(unanswered.promise, /daemon_request_timeout/u);
-
-      // Provider discovery can run much longer than project suggestions; the refresh still settles.
-      assert.equal(await timed.requestSettled(refresh.promise), false);
-      timed.respondProviderRefresh(refresh);
-      await refresh.promise;
-
-      const answered = await timed.pendingProjectList();
-      timed.respondProjectList(answered, [
-        {
-          projectId: "project-1",
-          projectDisplayName: "hub",
-          projectCustomName: null,
-          projectRootPath: "/home/dev/hub",
-          projectKind: "git",
-        },
-      ]);
-      assert.deepEqual(await answered.promise, [
-        { id: "project-1", name: "hub", rootPath: "/home/dev/hub" },
-      ]);
-    } finally {
-      await timed.stop();
-    }
+  const started = new Promise<void>((resolve) => {
+    markStarted = resolve;
   });
+  lookup = async () => {
+    markStarted();
+    await gate;
+    return daemon;
+  };
+  const late = rejectedUpgrade(open());
+  await started;
+  await registry.stop();
+  resumeLookup();
+  expect((await late).statusCode).toBe(503);
+  expect(states).toEqual(["offline"]);
+});
 
-  it("waits for offline presence before shutdown completes", async () => {
-    daemon.holdOfflinePresence();
-
-    daemon.beginStop();
-    await daemon.offlinePresenceBegins();
-
-    assert.equal(await daemon.shutdownCompleted(), false);
-    daemon.persistOfflinePresence();
-    await daemon.shutdownCompletes();
+test("enrolled native host dispatches, replays a bounded page, and stops on revocation", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "carniceria-transport-"));
+  const codexBinary = fileURLToPath(new URL("../test-utils/fake-codex.mjs", import.meta.url));
+  const runner = await HostRunner.open({ directory, codexBinary });
+  const controller = new AbortController();
+  const peer = runHostConnection({
+    url,
+    directory,
+    daemonId: daemon.id,
+    credential: secret,
+    runner,
+    signal: controller.signal,
   });
-
-  it("finishes shutdown when a daemon never answers the close frame", async () => {
-    daemon.ignoreCloseHandshake();
-    const started = Date.now();
-
-    await daemon.stop();
-
-    // `ws` alone waits 30 seconds for the close handshake; supervisors kill Hub before that.
-    assert.ok(Date.now() - started < 3_000, `shutdown took ${Date.now() - started}ms`);
-  });
-
-  it("logs an offline-presence storage rejection exactly once", async () => {
-    const canary = "offline-presence-secret-7e12";
-    daemon.failOfflinePresence(new Error(canary));
-    await daemon.disconnectCurrent();
-    await vi.waitFor(() => assert.equal(stream.records().length, 1));
-    await assert.rejects(daemon.stop(), { message: canary });
-
-    assertOneFailure(stream, {
-      operation: "daemon.presence.offline",
-      component: "daemons",
-      canary,
+  try {
+    await vi.waitFor(() => expect(registry.connection(daemon.id)).toBeDefined());
+    const connection = registry.connection(daemon.id)!;
+    const sessionId = randomUUID();
+    const executionId = randomUUID();
+    const prompt = "transport prompt canary";
+    const session = await connection.agents.create(sessionId, {
+      provider: "codex",
+      cwd: directory,
+      env: {},
     });
-  });
-
-  it("logs a connected recovery rejection without blocking later handlers", async () => {
-    const canary = "connected-recovery-secret-32f1";
-    let laterHandlerRan = false;
-    daemon.onConnected(() => Promise.reject(new Error(canary)));
-    daemon.onConnected(() => {
-      laterHandlerRan = true;
+    expect(session.id).toBe(sessionId);
+    const listener = vi.fn();
+    const unwatch = await connection.agents.watch(sessionId, listener, executionId);
+    await connection.agents.send(sessionId, executionId, prompt);
+    await vi.waitFor(() => expect(runner.status(executionId)?.status).toBe("completed"));
+    const page = await connection.readTimeline!(executionId, { limit: 1 });
+    expect(page).toMatchObject({
+      status: "available",
+      hasMore: true,
+      events: [{ type: "prompt", text: prompt }],
     });
-    await daemon.replaceConnection();
-    await new Promise((resolve) => setImmediate(resolve));
-
-    assert.equal(laterHandlerRan, true);
-    assertOneFailure(stream, {
-      operation: "daemon.connected.handler",
-      component: "daemons",
-      canary,
-    });
-  });
-
-  it("closes malformed WebSocket JSON intentionally and logs no payload", async () => {
-    const canary = "malformed-websocket-secret-a83f";
-    daemon.sendRaw(`not-json-${canary}`);
-    await daemon.waitUntilCurrentClosed();
-    await new Promise((resolve) => setImmediate(resolve));
-
-    assertOneFailure(stream, {
-      operation: "daemon.websocket.message.parse",
-      component: "daemons",
-      failureKind: "validation",
-      level: 40,
-      canary,
-    });
-  });
-
-  it("pairs ordinary control acknowledgements by request", async () => {
-    const pending = await daemon.pendingControl("execution-1", "archive");
-
-    daemon.respondControl(pending, { requestId: "request-stale" });
-    assert.equal(await daemon.requestSettled(pending.promise), false);
-    daemon.respondControl(pending);
-
-    await pending.promise;
-  });
-
-  it("rejects execution-control acknowledgements from a superseded generation", async () => {
-    const pending = await daemon.pendingControl("execution-1", "interrupt");
-
-    await daemon.replaceConnection();
-
-    await assert.rejects(pending.promise, DaemonResponseLostError);
-  });
-
-  it("survives an invalid WebSocket close code instead of crashing the process", async () => {
-    // Real production crash: a peer sending a close frame with a code the
-    // protocol forbids on the wire (1006 is reserved and must never be
-    // sent) makes `ws`'s Receiver emit `error` on the server socket. With
-    // no `error` listener, Node rethrows it as an uncaught exception and
-    // kills the whole Hub process. If `accept()` regresses, this test
-    // crashes the worker instead of merely failing an assertion.
-    daemon.sendInvalidClose(1006);
-    await daemon.waitUntilCurrentClosed();
-    await new Promise((resolve) => setImmediate(resolve));
-
-    assertOneFailure(stream, {
-      operation: "daemon.socket.error",
-      component: "daemons",
-      failureKind: "network",
-      canary: "invalid-close-code-1006-never-logged",
-    });
-  });
+    expect(
+      (await connection.readTimeline!(executionId, { after: page.cursor })).events.map(
+        ({ type }) => type,
+      ),
+    ).toEqual(["tool", "message", "result"]);
+    unwatch();
+    const revoked = expect(peer).rejects.toThrow(
+      "Daemon enrollment no longer authorizes this host",
+    );
+    await registry.revoke(daemon);
+    await revoked;
+    expect(() => runner.state.bindDaemon(randomUUID())).toThrow("belongs to another");
+    expect(logs.text()).not.toContain(prompt);
+  } finally {
+    controller.abort();
+    await peer.catch(() => undefined);
+    await runner.close();
+    await rm(directory, { recursive: true, force: true });
+  }
 });

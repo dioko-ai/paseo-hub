@@ -54,7 +54,7 @@ describe("daemon enrollment and execution", () => {
     );
   });
 
-  it("keeps a connected-only daemon online without execution permission", async () => {
+  it("keeps an enrolled daemon offline until it has execution permission", async () => {
     const daemonId = await hub.connectDaemon(undefined, []);
     const daemon = await hub.daemon(daemonId);
 
@@ -64,11 +64,11 @@ describe("daemon enrollment and execution", () => {
         presence: daemon.presence,
         connected: daemon.connectedAt !== null,
       },
-      { permissions: [], presence: "connected", connected: true },
+      { permissions: [], presence: "offline", connected: false },
     );
   });
 
-  it("lets the authenticated daemon update semantic permissions without reconnecting", async () => {
+  it("lets the authenticated daemon update its execution permission while offline", async () => {
     const daemonId = await hub.connectDaemon(undefined, []);
 
     assert.equal(await hub.updateConnectedDaemonPermissions(["hub.execute"]), 200);
@@ -179,9 +179,9 @@ describe("daemon enrollment and execution", () => {
     });
     assert.deepEqual(agent.env, {
       USER_DEFINED: "yes",
-      PASEO_AGENT_PROVIDER: "opencode",
-      PASEO_AGENT_MODE: "full-access",
-      PASEO_HUB_CONFIG_JSON: JSON.stringify({
+      CARNICERIA_AGENT_PROVIDER: "opencode",
+      CARNICERIA_AGENT_MODE: "full-access",
+      CARNICERIA_CONFIG_JSON: JSON.stringify({
         triggers: [{ name: "discord-ping" }],
       }),
     });
@@ -260,10 +260,10 @@ describe("daemon enrollment and execution", () => {
     assert.equal(launch.modeId, undefined);
     assert.deepEqual(launch.providerOptions, options);
     assert.deepEqual(persisted.launchIntent?.agent, { provider: "codex", options });
-    assert.equal(isRecord(launch.env) ? launch.env["PASEO_AGENT_MODE"] : undefined, undefined);
+    assert.equal(isRecord(launch.env) ? launch.env["CARNICERIA_AGENT_MODE"] : undefined, undefined);
   });
 
-  it("preserves the ordinary daemon provider-option validation error", async () => {
+  it("surfaces invalid Codex provider configuration", async () => {
     await hub.connectDaemon();
     hub.rejectNextCreate(
       "Invalid providerOptions for 'codex': providerOptions.sandbox_workspace_write.network_access: Expected boolean, received string",
@@ -279,12 +279,11 @@ describe("daemon enrollment and execution", () => {
 
     assert.deepEqual(failed.result, {
       status: "failed",
-      reason:
-        "Invalid providerOptions for 'codex': providerOptions.sandbox_workspace_write.network_access: Expected boolean, received string",
+      reason: "invalid_configuration",
     });
   });
 
-  it("surfaces unsupported exact MCP preapproval without waiting for a timeout", async () => {
+  it("rejects a workflow selecting a provider this host cannot run", async () => {
     await hub.connectDaemon();
     hub.rejectNextCreate("Provider test-provider does not support exact MCP tool preapproval");
 
@@ -293,7 +292,7 @@ describe("daemon enrollment and execution", () => {
 
     assert.deepEqual(failed.result, {
       status: "failed",
-      reason: "Provider test-provider does not support exact MCP tool preapproval",
+      reason: "invalid_configuration",
     });
   });
 
@@ -355,7 +354,7 @@ describe("daemon enrollment and execution", () => {
       required: ["output"],
       properties: {
         output: {
-          $id: "urn:paseo:hub:finish-execution-output",
+          $id: "urn:carniceria:finish-execution-output",
           type: "object",
           additionalProperties: false,
           required: ["repo"],
@@ -1049,6 +1048,7 @@ describe("daemon enrollment and execution", () => {
     await dispatch;
 
     const recovered = await hub.waitForRecoveredExecution(pending.id, "running");
+    assert.match(recovered.daemonAgentId ?? "", /^[0-9a-f-]{36}$/u);
     assert.deepEqual(
       {
         status: recovered.status,
@@ -1060,7 +1060,7 @@ describe("daemon enrollment and execution", () => {
       {
         status: "running",
         daemon: daemonId,
-        agent: `agent-${pending.id}`,
+        agent: recovered.daemonAgentId,
         daemonAgents: 1,
         createAttempts: 2,
       },
@@ -1272,8 +1272,6 @@ describe("daemon enrollment and execution", () => {
       await hub.connectDaemon();
       const result = await hub.dispatch({ autoArchive: true, background });
       assert.equal(await hub.completeExecution(result.execution.id), 200);
-      await hub.completeCurrentTurn(result.agentId, { becomeIdle: false });
-      await hub.waitForTurnAcknowledgement(result.execution.id);
       const pending = await hub.execution(result.execution.id);
       assert.equal(pending.status, "succeeded");
       assert.notEqual(pending.completedByAgentAt, null);

@@ -13,7 +13,16 @@ import { Client as McpClient, StreamableHTTPClientTransport } from "@modelcontex
 import { WebSocket, type RawData } from "ws";
 import { z } from "zod";
 import { dump } from "js-yaml";
-import type { SourcePaseo } from "./source-paseo.js";
+import type { TestHost } from "./host.js";
+import {
+  DAEMON_ID_HEADER,
+  DAEMON_PROTOCOL_HEADER,
+  DAEMON_PROTOCOL_VERSION,
+  DaemonRequestSchema,
+  type DaemonRequest,
+  type DaemonRun,
+} from "../../src/daemons/wire.js";
+import type { DaemonCreateAgentOptions } from "../../src/daemons/protocol.js";
 import type { HubProviderSnapshotEntry } from "../../src/hub/protocol.js";
 import type { HubBundleFile } from "../../src/config/bundle.js";
 import type { BrowserDiscordEvent } from "../../src/e2e/harness/browser-providers.js";
@@ -97,7 +106,7 @@ export interface BuiltApplicationOptions {
   socialSignIn?: boolean;
   /** Run the built app with direct local TLS for provider journeys that require real HTTPS. */
   https?: boolean;
-  /** Terminate HTTPS at a trusted proxy and intentionally omit PASEO_HUB_APP_URL. */
+  /** Terminate HTTPS at a trusted proxy and intentionally omit CARNICERIA_APP_URL. */
   reverseProxy?: boolean;
   bootstrap?: {
     organizationName: string;
@@ -166,7 +175,7 @@ export interface Account {
   password: string;
 }
 
-const INTERACTIVE_ORGANIZATION_NAME = "Paseo Hub";
+const INTERACTIVE_ORGANIZATION_NAME = "Carniceria";
 
 /** The flat organization sidebar entries, in rendered order. */
 const ORGANIZATION_DESTINATIONS = [
@@ -214,12 +223,12 @@ interface OrganizationIsolationJourney {
 }
 
 type StartBuiltApplication = (options?: BuiltApplicationOptions) => Promise<BuiltApplication>;
-type StartSourcePaseo = () => Promise<SourcePaseo>;
+type CreateTestHost = (realCodex?: boolean) => Promise<TestHost>;
 
-export class PaseoHub {
+export class Carniceria {
   private readonly users = new Map<string, HubUser>();
-  private readonly hubCredentials = new Map<string, string>();
-  private sourcePaseo: SourcePaseo | undefined;
+  private host: TestHost | undefined;
+  private enrollmentLink: URL | undefined;
   private readonly providerDaemons = new Map<string, ContractDaemon>();
 
   constructor(
@@ -228,7 +237,7 @@ export class PaseoHub {
     private readonly page: Page,
     private readonly requests: APIRequestContext,
     private readonly startApplication: StartBuiltApplication,
-    private readonly startSourcePaseo: StartSourcePaseo,
+    private readonly createTestHost: CreateTestHost,
   ) {}
 
   primaryApplication(): BuiltApplication {
@@ -300,7 +309,7 @@ export class PaseoHub {
   }
 
   async expectWelcome(): Promise<void> {
-    await expect(this.page.getByRole("heading", { name: "Sign in to Paseo Hub" })).toBeVisible();
+    await expect(this.page.getByRole("heading", { name: "Sign in to Carniceria" })).toBeVisible();
   }
 
   async expectSignedOut(): Promise<void> {
@@ -315,7 +324,7 @@ export class PaseoHub {
 
   async expectSignedOutAccountEntry(): Promise<void> {
     await this.visitHome();
-    await expect(this.page.getByRole("heading", { name: "Sign in to Paseo Hub" })).toBeVisible();
+    await expect(this.page.getByRole("heading", { name: "Sign in to Carniceria" })).toBeVisible();
     await expect(this.page.getByRole("form", { name: "Sign in" })).toBeVisible();
     await expectAccessible(this.page);
   }
@@ -360,9 +369,9 @@ export class PaseoHub {
     return (await read())!;
   }
 
-  /** Follow an execution link's "View run in Hub" address, as the launcher page writes it. */
+  /** Follow the shared execution link to the matching Activity entry. */
   async viewRunFromExecutionLink(executionId: string): Promise<void> {
-    await this.page.goto(`${this.primary.origin}/open/executions/${executionId}?view=run`);
+    await this.page.goto(`${this.primary.origin}/open/executions/${executionId}`);
   }
 
   async expectExecutionLinkRequiresSignIn(url: string): Promise<void> {
@@ -386,27 +395,8 @@ export class PaseoHub {
     await form.getByRole("button", { name: "Sign in" }).click();
   }
 
-  async expectExecutionLauncher(url: string): Promise<void> {
-    await expect(this.page).toHaveURL(url);
-    await expect(this.page.getByRole("heading", { name: "Open in Paseo" })).toBeVisible();
-    await expect(this.page.getByRole("link", { name: "Open in Paseo" })).toHaveAttribute(
-      "href",
-      "paseo://h/browser-boundary/agent/launcher-agent",
-    );
-    await expect(this.page.getByRole("link", { name: "View run in Hub" })).toBeVisible();
-    await expect(this.page.getByRole("link", { name: "Install Paseo" })).toHaveAttribute(
-      "href",
-      "https://paseo.sh/download",
-    );
-  }
-
-  /**
-   * An execution no run started lands on its organization's Activity rather than an error. A
-   * session that signed in from the link has no organization chosen yet, so it chooses first and
-   * stays on the same address.
-   */
+  /** An execution without a workflow run opens the organization's Activity list. */
   async viewExecutionInHub(organizationName: string): Promise<void> {
-    await this.page.getByRole("link", { name: "View run in Hub" }).click();
     await expect(this.page).toHaveURL(/\/o\/[^/]+\/activity$/u);
     await this.page
       .getByRole("list", { name: "Organizations" })
@@ -582,8 +572,8 @@ export class PaseoHub {
     await this.requireUser(alias).expectApiKeyLifecycle();
   }
 
-  async createRunApiKey(alias: string): Promise<string> {
-    return await this.requireUser(alias).createRunApiKey();
+  async createRunApiKey(alias: string, installConfiguration = false): Promise<string> {
+    return await this.requireUser(alias).createRunApiKey(installConfiguration);
   }
 
   async proveInviteOnlyJourney(account: Account): Promise<void> {
@@ -643,9 +633,9 @@ export class PaseoHub {
     const page = await context.newPage();
     try {
       await page.goto(application.origin);
-      await expect(page.getByRole("heading", { name: "Sign in to Paseo Hub" })).toBeVisible();
+      await expect(page.getByRole("heading", { name: "Sign in to Carniceria" })).toBeVisible();
       await expect(page.getByRole("button", { name: "Create an account" })).toHaveCount(0);
-      await expect(page.getByText("Paseo Hub isn't accepting new accounts")).toBeVisible();
+      await expect(page.getByText("Carniceria isn't accepting new accounts")).toBeVisible();
       await expect(page.getByRole("button", { name: /^Continue with / })).toHaveCount(0);
       await expectAccessible(page);
       const response = await page.evaluate(async (origin) => {
@@ -682,7 +672,7 @@ export class PaseoHub {
     const deepLink = `${application.origin}/cli-login?code=ABCD-EFGH`;
     try {
       await page.goto(deepLink);
-      await expect(page.getByRole("heading", { name: "Sign in to Paseo Hub" })).toBeVisible();
+      await expect(page.getByRole("heading", { name: "Sign in to Carniceria" })).toBeVisible();
       await expectSocialSignInOptions(page);
       await page.getByRole("button", { name: "Create an account" }).click();
       await expect(page.getByRole("heading", { name: "Create an account" })).toBeVisible();
@@ -741,7 +731,7 @@ export class PaseoHub {
       await expect(page.getByText("Ask an organization owner to invite you")).toBeVisible();
       await expectAccessible(page);
       const response = await page.evaluate(async (origin) => {
-        const result = await fetch(`${origin}/api/auth/paseo/create-organization`, {
+        const result = await fetch(`${origin}/api/auth/carniceria/create-organization`, {
           method: "POST",
           headers: { "content-type": "application/json", origin },
           body: JSON.stringify({ name: "Blocked Organization" }),
@@ -1102,7 +1092,7 @@ export class PaseoHub {
 
     await application.setBillingProduct({
       id: "prod_fixture_hosted",
-      name: "Paseo Hub",
+      name: "Carniceria",
       active: true,
       metadata: {
         paseo_plan: "true",
@@ -1121,7 +1111,7 @@ export class PaseoHub {
 
     await application.setBillingProduct({
       id: "prod_fixture_hosted",
-      name: "Paseo Hub",
+      name: "Carniceria",
       active: true,
       metadata: { paseo_plan: "false" },
     });
@@ -1905,35 +1895,25 @@ export class PaseoHub {
     await user.acceptInvitationAfterSessionExpiry(invitee, invitation, organization);
   }
 
-  async startDaemonRegistration(alias: string): Promise<void> {
-    this.sourcePaseo ??= await this.startSourcePaseo();
-    const credential = `paseo_cli_${randomUUID().replaceAll("-", "").slice(0, 12)}_${randomUUID().replaceAll("-", "")}`;
-    const prefix = credential.slice(0, "paseo_cli_".length + 12);
-    await this.queryDatabase(
-      this.primary,
-      `insert into organization_cli_credentials
-         (id, organization_id, prefix, verifier, created_by_user_id)
-       select $1, session.active_organization_id, $2, $3, "user".id
-       from session join "user" on "user".id = session.user_id
-       where lower("user".email) = $4 and session.active_organization_id is not null
-         and session.expires_at > now()`,
-      [
-        randomUUID(),
-        prefix,
-        createHash("sha256").update(credential).digest("base64url"),
-        this.requireUser(alias).accountEmail,
-      ],
-    );
-    this.hubCredentials.set(alias, credential);
+  async startDaemonRegistration(realCodex = false): Promise<void> {
+    this.host = await this.createTestHost(realCodex);
+    this.enrollmentLink = await this.host.beginEnrollment(this.primary.origin);
   }
 
-  async approveDaemon(alias: string, displayName: string): Promise<string> {
-    const credential = this.requireHubCredential(alias);
-    const result = await this.requireSourcePaseo().connectWithCredential(
-      this.primary.origin,
-      credential,
-    );
-    const daemonId = z.string().uuid().parse(result["daemonId"]);
+  async approveDaemon(
+    alias: string,
+    displayName: string,
+    organizationName = "Acme",
+  ): Promise<string> {
+    const link = this.enrollmentLink;
+    const code = link?.searchParams.get("code");
+    if (!link || !code) throw new Error("Daemon enrollment link is unavailable");
+    const user = this.requireUser(alias);
+    await user.openCliLoginApproval(link.href, organizationName, code);
+    await user.approveCliLogin();
+    const host = this.requireHost();
+    const daemonId = await host.completeEnrollment();
+    host.start();
     await this.queryDatabase(this.primary, "update daemons set slug = $2 where id = $1", [
       daemonId,
       slugify(displayName, "daemon"),
@@ -1966,11 +1946,22 @@ export class PaseoHub {
 
   async revokeDaemon(alias: string, displayName: string): Promise<void> {
     await this.requireUser(alias).revokeDaemon(displayName);
-    const source = this.requireSourcePaseo();
-    await source.waitForRelationshipState("revoked");
-    expect(await source.reconnectWithRevokedCredential()).toBe(403);
-    await source.restart();
-    await source.waitForRelationshipState("revoked");
+    const host = this.requireHost();
+    await host.expectRevoked();
+    host.start();
+    await host.expectRevoked();
+  }
+
+  async stopHost(): Promise<void> {
+    await this.requireHost().stopService();
+  }
+
+  startHost(): void {
+    this.requireHost().start();
+  }
+
+  hostWorkspace(): string {
+    return this.requireHost().directory;
   }
 
   async proveDaemonIsolation(
@@ -2216,7 +2207,7 @@ export class PaseoHub {
     await this.deliverGitHub(deliveryId, 42, 9001, "acme-inc/app", deliveryId);
   }
 
-  /** A connected session-v1 daemon that serves the trigger editor's provider catalog. */
+  /** A connected test daemon that serves the trigger editor's provider catalog. */
   async connectProviderDaemon(
     alias: string,
     organizationName: string,
@@ -2264,35 +2255,11 @@ export class PaseoHub {
     expect(response.status()).toBe(200);
   }
 
-  /** The newest agent the daemon created was asked to start hidden, or visible, in Paseo. */
+  /** The newest agent the daemon created was asked to start hidden or visible. */
   async expectProviderLaunchInBackground(daemon: string, background: boolean): Promise<void> {
     const connection = this.providerDaemons.get(daemon);
     if (connection === undefined) throw new Error("Provider daemon is not connected");
     await connection.expectCreatedInBackground(background);
-  }
-
-  /**
-   * The `paseo://` link Paseo opens the newest run's agent with, built from what Hub stored: the
-   * daemon's server ID and the agent the daemon created.
-   */
-  async agentDeepLinkOfLatestRun(triggerName: string): Promise<string> {
-    const read = async () =>
-      z.array(z.object({ server_id: z.string(), daemon_agent_id: z.string() })).parse(
-        await this.queryDatabaseRows(
-          this.primary,
-          `select daemons.server_id, executions.daemon_agent_id
-               from trigger_runs runs
-               join workflow_step_runs steps on steps.trigger_run_id = runs.id
-               join agent_executions executions on executions.id = steps.agent_execution_id
-               join daemons on daemons.id = executions.daemon_id
-              where runs.configured_trigger_name = $1 and executions.daemon_agent_id is not null
-              order by runs.created_at desc, steps.ordinal desc limit 1`,
-          [triggerName],
-        ),
-      )[0];
-    await expect.poll(read).toBeDefined();
-    const row = (await read())!;
-    return `paseo://h/${encodeURIComponent(row.server_id)}/agent/${encodeURIComponent(row.daemon_agent_id)}`;
   }
 
   async expectProviderLaunch(daemon: string, expected: Record<string, unknown>): Promise<void> {
@@ -2507,15 +2474,9 @@ export class PaseoHub {
     return user;
   }
 
-  private requireHubCredential(alias: string): string {
-    const credential = this.hubCredentials.get(alias);
-    if (credential === undefined) throw new Error(`no Hub credential for ${alias}`);
-    return credential;
-  }
-
-  private requireSourcePaseo(): SourcePaseo {
-    if (this.sourcePaseo === undefined) throw new Error("Source-built Paseo has not started");
-    return this.sourcePaseo;
+  private requireHost(): TestHost {
+    if (this.host === undefined) throw new Error("Carniceria daemon has not been started");
+    return this.host;
   }
 
   private expectRegistrationSecretsAbsentFromLogs(deviceCode: string): void {
@@ -2711,8 +2672,8 @@ export class PaseoHub {
     const document = await home.text();
     // The server render precedes session resolution, so the shell it paints must not
     // claim either signed-in or signed-out.
-    expect(document).toContain("Loading Paseo Hub");
-    expect(document).not.toContain("Sign in to Paseo Hub");
+    expect(document).toContain("Loading Carniceria");
+    expect(document).not.toContain("Sign in to Carniceria");
     const assetPath = z.string().parse(document.match(/\/assets\/[A-Za-z0-9._-]+\.css/u)?.[0]);
     const asset = await this.requests.get(`${application.origin}${assetPath}`);
     expect(asset.status()).toBe(200);
@@ -2867,9 +2828,9 @@ export class PaseoHub {
   }
 
   /**
-   * What `paseo hub login` leaves behind on the operator's own machine: a daemon enrolled into
-   * their organization and holding a live connection. The enrollment token is written straight
-   * to the database because the CLI's own path through it is the Paseo repository's to prove.
+   * What `carniceria-daemon enroll` leaves behind on the operator's own machine: a daemon enrolled into
+   * their organization and holding a live connection. Seed the enrollment token for this API
+   * contract; the browser enrollment journey exercises the first-party CLI separately.
    */
   private async enrollOperatorDaemon(
     application: BuiltApplication,
@@ -2981,13 +2942,17 @@ export class PaseoHub {
     daemon: ContractDaemon,
   ): Promise<void> {
     const capability = await daemon.executionCapability(executionId);
-    const client = new McpClient({ name: "paseo-hub-browser-contract", version: "1.0.0" });
-    const transport = new StreamableHTTPClientTransport(new URL(capability.url), {
+    const client = new McpClient({ name: "carniceria-browser-contract", version: "1.0.0" });
+    const url = new URL(capability.url);
+    const transport = new StreamableHTTPClientTransport(url, {
       requestInit: { headers: capability.headers },
     });
     try {
       await client.connect(transport);
-      const result = await client.callTool({ name: "finish_execution", arguments: {} });
+      const result = await client.callTool({
+        name: "finish_execution",
+        arguments: url.pathname.startsWith("/agent-sessions/") ? { executionId } : {},
+      });
       expect(result.isError).toBeUndefined();
       expect(result.content).toEqual([{ type: "text", text: "Execution finished" }]);
     } finally {
@@ -3192,8 +3157,8 @@ class HubUser {
 
     await this.signOut();
     await this.page.goto(this.origin);
-    await expect(this.page.getByRole("heading", { name: "Sign in to Paseo Hub" })).toBeVisible();
-    await expect(this.page.getByRole("heading", { name: "Welcome to Paseo Hub" })).toHaveCount(0);
+    await expect(this.page.getByRole("heading", { name: "Sign in to Carniceria" })).toBeVisible();
+    await expect(this.page.getByRole("heading", { name: "Welcome to Carniceria" })).toHaveCount(0);
     await expectAccessible(this.page);
 
     // The chosen password is final — there is no temporary-password gate to pass through.
@@ -3209,10 +3174,10 @@ class HubUser {
   private async expectFirstRunWelcome(): Promise<void> {
     await this.page.setViewportSize({ width: 390, height: 844 });
     await this.page.goto(this.origin);
-    const welcome = this.page.getByRole("heading", { name: "Welcome to Paseo Hub" });
+    const welcome = this.page.getByRole("heading", { name: "Welcome to Carniceria" });
     await expect(welcome).toBeVisible();
     await expect(welcome).toBeFocused();
-    await expect(this.page.getByRole("button", { name: "Set up Paseo Hub" })).toBeInViewport();
+    await expect(this.page.getByRole("button", { name: "Set up Carniceria" })).toBeInViewport();
     await expectAccessible(this.page);
     await this.page.setViewportSize({ width: 1280, height: 800 });
     await expect(welcome).toBeVisible();
@@ -3220,7 +3185,7 @@ class HubUser {
 
   async openFirstRunSetupForm(): Promise<void> {
     await this.page.goto(this.origin);
-    const begin = this.page.getByRole("button", { name: "Set up Paseo Hub" });
+    const begin = this.page.getByRole("button", { name: "Set up Carniceria" });
     await expect(begin).toBeVisible();
     await this.page.keyboard.press("Tab");
     await expect(begin).toBeFocused();
@@ -3247,7 +3212,7 @@ class HubUser {
   /** Leaving setup returns to the welcome card, and takes focus back with it. */
   private async expectFirstRunBackReturnsToWelcome(): Promise<void> {
     await this.page.getByRole("button", { name: "Back" }).click();
-    const welcome = this.page.getByRole("heading", { name: "Welcome to Paseo Hub" });
+    const welcome = this.page.getByRole("heading", { name: "Welcome to Carniceria" });
     await expect(welcome).toBeVisible();
     await expect(welcome).toBeFocused();
   }
@@ -3312,11 +3277,11 @@ class HubUser {
    */
   async expectSetupFormFallsBackToSignIn(account: Account): Promise<void> {
     await this.fillFirstRunSetupForm(account);
-    const signIn = this.page.getByRole("heading", { name: "Sign in to Paseo Hub" });
+    const signIn = this.page.getByRole("heading", { name: "Sign in to Carniceria" });
     await expect(signIn).toBeVisible();
     await expect(signIn).toBeFocused();
     await expect(this.page.getByRole("form", { name: "Sign in" })).toBeVisible();
-    await expect(this.page.getByRole("button", { name: "Set up Paseo Hub" })).toHaveCount(0);
+    await expect(this.page.getByRole("button", { name: "Set up Carniceria" })).toHaveCount(0);
     await expect(this.page.getByRole("alert")).toHaveCount(0);
     await expectAccessible(this.page);
   }
@@ -3325,7 +3290,7 @@ class HubUser {
   async claimInstance(account: Account): Promise<void> {
     this.email = account.email.toLowerCase();
     await this.page.goto(this.origin);
-    await this.page.getByRole("button", { name: "Set up Paseo Hub" }).click();
+    await this.page.getByRole("button", { name: "Set up Carniceria" }).click();
     await this.fillFirstRunSetupForm(account);
   }
 
@@ -3341,7 +3306,7 @@ class HubUser {
     await expect(this.page.getByRole("heading", { name: "API keys", exact: true })).toBeVisible();
     await expect(
       this.page.getByRole("link", { name: "API reference", exact: true }),
-    ).toHaveAttribute("href", "https://paseo.sh/docs/hub/api");
+    ).toHaveAttribute("href", "/api/reference");
     await expect(this.page.getByText("No API keys", { exact: true })).toBeVisible();
     await expectAccessible(this.page);
 
@@ -3357,7 +3322,7 @@ class HubUser {
     await expectAccessible(this.page);
     const secret = dialog.getByLabel("Generated API key");
     const revealedSecret = await secret.inputValue();
-    expect(revealedSecret).toMatch(/^paseo_pk_[A-Za-z0-9_-]+_[A-Za-z0-9_-]+$/u);
+    expect(revealedSecret).toMatch(/^carniceria_pk_[A-Za-z0-9_-]+_[A-Za-z0-9_-]+$/u);
     await expect(
       this.page.evaluate(async (key) => {
         const response = await fetch(`${window.location.origin}/api/v1/daemons/enrollment-tokens`, {
@@ -3375,7 +3340,7 @@ class HubUser {
     // `CopyField` announces the copy in its own words, the same on every surface that copies.
     await expect(dialog.getByRole("status")).toHaveText("Copied Generated API key");
     await expect(this.page.evaluate(() => navigator.clipboard.readText())).resolves.toMatch(
-      /^paseo_pk_/u,
+      /^carniceria_pk_/u,
     );
     await dialog.getByRole("button", { name: "Done" }).click();
 
@@ -3408,7 +3373,7 @@ class HubUser {
     ).resolves.toBe(401);
   }
 
-  async createRunApiKey(): Promise<string> {
+  async createRunApiKey(installConfiguration: boolean): Promise<string> {
     await this.openOrganizationSection("API keys");
     await expect(this.page.getByRole("heading", { name: "API keys", exact: true })).toBeVisible();
     await this.page.getByRole("button", { name: "Create API key" }).click();
@@ -3416,6 +3381,7 @@ class HubUser {
     const form = dialog.getByRole("form", { name: "Create API key" });
     await form.getByLabel("Name").fill("Phase Two runner");
     await form.getByLabel("Start runs").check();
+    if (installConfiguration) await form.getByLabel("Install configuration").check();
     await form.getByRole("button", { name: "Create API key" }).click();
     await expect(dialog.getByRole("heading", { name: "Copy your API key" })).toBeVisible();
     const secret = await dialog.getByLabel("Generated API key").inputValue();
@@ -4099,7 +4065,7 @@ class HubUser {
     const form = await this.openDaemonRename(currentName);
     await form.getByLabel("Daemon slug").fill(displayName);
     await form.getByRole("button", { name: "Rename" }).click();
-    await expect(this.page.getByRole("heading", { name: "Sign in to Paseo Hub" })).toBeVisible();
+    await expect(this.page.getByRole("heading", { name: "Sign in to Carniceria" })).toBeVisible();
     await expect(this.page.getByText(currentName, { exact: true })).toHaveCount(0);
     await expect(this.page.getByText(displayName, { exact: true })).toHaveCount(0);
   }
@@ -4253,11 +4219,11 @@ class HubUser {
     await expect(this.page.getByRole("heading", { name: "Daemons", exact: true })).toBeVisible();
     await expect(this.page.getByText("No daemons connected", { exact: true })).toBeVisible();
     await expect(
-      this.page.getByText(`paseo hub login ${this.origin}`, { exact: true }),
+      this.page.getByText(`carniceria-daemon enroll ${this.origin}`, { exact: true }),
     ).toBeVisible();
     await expect(this.page.getByRole("link", { name: "How to connect a daemon" })).toHaveAttribute(
       "href",
-      "https://paseo.sh/docs/hub/daemons",
+      "https://github.com/dioko-ai/carniceria/blob/main/docs/daemon-cutover.md",
     );
     const width = await this.page.getByRole("main").evaluate(() => ({
       document: document.documentElement.scrollWidth,
@@ -4953,7 +4919,7 @@ class HubUser {
     await expect(plan.getByRole("listitem")).toHaveText([
       "Unlimited agent runs",
       "Unlimited seats",
-      "Paseo operates Hub",
+      "Carniceria is managed for you",
       "Managed GitHub, Linear, Slack, Discord, schedules, and webhooks",
       "Daemons run on your machines",
       "Same projects, workflows, and activity",
@@ -5980,7 +5946,7 @@ function roleLabel(role: "owner" | "admin" | "member"): string {
   return role[0]!.toUpperCase() + role.slice(1);
 }
 
-/** A project as the Paseo daemon lists it. */
+/** A project as the host lists it. */
 export interface DaemonProjectFixture {
   projectId: string;
   projectDisplayName: string;
@@ -5991,6 +5957,8 @@ export interface DaemonProjectFixture {
 
 class ContractDaemon {
   private readonly createdConfigurations: Record<string, unknown>[] = [];
+  private readonly sessions = new Map<string, DaemonCreateAgentOptions>();
+  private readonly runs = new Map<string, DaemonRun>();
   /** Whether each created agent was asked to start as a background agent. */
   private readonly createdBackgrounds: (boolean | undefined)[] = [];
   /** Unset for a daemon that predates project listing, which rejects the request. */
@@ -6027,7 +5995,7 @@ class ContractDaemon {
       .object({
         daemonId: z.literal(this.daemonId),
         slug: z.literal(this.slug),
-        scopes: z.tuple([z.literal("hub.execution.*")]),
+        permissions: z.tuple([z.literal("hub.execute")]),
         webSocketUrl: z.string().url(),
       })
       .strict()
@@ -6039,8 +6007,8 @@ class ContractDaemon {
     const socket = new WebSocket(this.webSocketUrl, {
       headers: {
         authorization: `Bearer ${this.credential}`,
-        "x-paseo-daemon-id": this.daemonId,
-        "x-paseo-session-protocol": "1",
+        [DAEMON_ID_HEADER]: this.daemonId,
+        [DAEMON_PROTOCOL_HEADER]: String(DAEMON_PROTOCOL_VERSION),
       },
     });
     socket.on("message", (data) => this.acceptExecution(data));
@@ -6049,6 +6017,15 @@ class ContractDaemon {
       socket.once("open", resolve);
       socket.once("error", reject);
     });
+    this.send({ type: "ready" });
+    await expect
+      .poll(async () => {
+        const rows = await this.application.query("select presence from daemons where id = $1", [
+          this.daemonId,
+        ]);
+        return rows[0]?.["presence"];
+      })
+      .toBe("connected");
   }
 
   async expectCreatedInBackground(background: boolean): Promise<void> {
@@ -6116,130 +6093,121 @@ class ContractDaemon {
   }
 
   private acceptExecution(data: RawData): void {
-    const value: unknown = JSON.parse(readSocketData(data));
-    if (
-      this.acceptHello(value) ||
-      this.acceptProviderRequest(value) ||
-      this.acceptProjectList(value) ||
-      this.acceptAgentValidation(value)
-    ) {
-      return;
+    const { operation, requestId } = DaemonRequestSchema.parse(JSON.parse(readSocketData(data)));
+    const answer = (value: unknown) =>
+      this.send({ type: "response", requestId, result: { ok: true, value } });
+    const reject = (code: string) =>
+      this.send({ type: "response", requestId, result: { ok: false, code } });
+    switch (operation.op) {
+      case "session.create": {
+        this.rememberSession(operation.sessionId, operation.options);
+        answer(this.agentSnapshot(operation.sessionId));
+        return;
+      }
+      case "session.resume":
+        this.rememberSession(operation.sessionId, operation.options);
+        answer(null);
+        return;
+      case "session.get":
+        answer(this.agentSnapshot(operation.sessionId));
+        return;
+      case "session.configure":
+      case "session.archive":
+        answer(null);
+        return;
+      case "session.restore":
+        answer(true);
+        return;
+      case "execution.dispatch":
+        answer(this.dispatch(operation));
+        return;
+      case "execution.status":
+        answer(this.runs.get(operation.executionId) ?? null);
+        return;
+      case "execution.interrupt":
+        answer(null);
+        return;
+      case "execution.timeline":
+        answer({
+          status: "expired",
+          events: [],
+          cursor: operation.after,
+          hasMore: false,
+          live: false,
+        });
+        return;
+      case "catalog.providers":
+        answer({ requestId, entries: this.providerCatalog, generatedAt: new Date().toISOString() });
+        return;
+      case "catalog.projects":
+        if (this.projects === "hold") return;
+        if (this.projects === undefined) {
+          reject("request_failed");
+          return;
+        }
+        answer(
+          this.projects.map((project) => ({
+            id: project.projectId,
+            name: project.projectCustomName ?? project.projectDisplayName,
+            cwd: project.projectRootPath,
+          })),
+        );
+        return;
+      case "catalog.validate":
+        answer(this.validateAgent(operation));
+        return;
     }
-    const envelope = ExecutionRequestSchema.safeParse(value);
-    if (!envelope.success) {
-      this.rejectUnknownRequest(value);
-      return;
-    }
-    const request = envelope.data.message;
-    if (request.type === "create_agent_request") {
-      this.createdConfigurations.push(request.config);
-      this.createdBackgrounds.push(request.background);
-      const capability = request.config.mcpServers["hub"];
-      if (!capability) throw new Error("Hub execution capability is missing");
-      const executionId = new URL(capability.url).pathname.split("/")[2];
-      if (!executionId) throw new Error("Hub execution ID is missing");
-      this.executionCapabilities.set(executionId, capability);
-      this.sendAgentResponse("status", {
-        requestId: request.requestId,
-        status: "agent_created",
-        agentId: `agent-${executionId}`,
-        agent: this.agentSnapshot(`agent-${executionId}`),
-      });
-      return;
-    }
-    if (request.type === "fetch_agent_request") {
-      this.sendAgentResponse("fetch_agent_response", {
-        requestId: request.requestId,
-        agent: this.agentSnapshot(request.agentId),
-      });
-      return;
-    }
-    if (request.type === "send_agent_message_request") {
-      const executionId = request.agentId.slice("agent-".length);
-      this.sendAgentResponse("send_agent_message_response", {
-        requestId: request.requestId,
-        accepted: true,
+  }
+
+  private rememberSession(sessionId: string, options: DaemonCreateAgentOptions): void {
+    this.sessions.set(sessionId, options);
+    const { mode, ...configuration } = options;
+    this.createdConfigurations.push({
+      ...configuration,
+      ...(mode === undefined ? {} : { modeId: mode }),
+    });
+    this.createdBackgrounds.push(options.background);
+  }
+
+  private dispatch(
+    request: Extract<DaemonRequest["operation"], { op: "execution.dispatch" }>,
+  ): DaemonRun {
+    const { executionId, sessionId } = request;
+    const prior = this.runs.get(executionId);
+    if (prior !== undefined) return prior;
+    const timestamp = new Date().toISOString();
+    const run: DaemonRun = {
+      executionId,
+      sessionId,
+      status: "running",
+      threadId: sessionId,
+      turnId: randomUUID(),
+      startedAt: timestamp,
+      updatedAt: timestamp,
+      error: null,
+    };
+    this.runs.set(executionId, run);
+    const capability = this.sessions.get(sessionId)?.mcpServers?.["hub"];
+    if (capability !== undefined) {
+      this.executionCapabilities.set(executionId, {
+        url: capability.url,
+        headers: capability.headers ?? {},
       });
       this.executionCreateEvents.get(executionId)?.resolve();
       this.executionCreateEvents.delete(executionId);
-      return;
     }
-    // Request names end in either `_request` or `.request`; the response keeps the separator.
-    this.sendAgentResponse(request.type.replace(/([._])request$/, "$1response"), {
-      requestId: request.requestId,
-    });
+    return run;
   }
 
-  /**
-   * A real daemon answers a request it cannot parse with an rpc_error carrying the request id, so
-   * Hub fails fast. Without this the fake stays silent and Hub waits out its request timeout, which
-   * reads as an execution stuck in spawning rather than a request this daemon does not serve.
-   */
-  private rejectUnknownRequest(value: unknown): void {
-    const unknown = z
-      .object({
-        type: z.literal("session"),
-        message: z.object({ type: z.string().regex(/[._]request$/), requestId: z.string() }),
-      })
-      .safeParse(value);
-    if (!unknown.success) return;
-    this.sendAgentResponse("rpc_error", {
-      requestId: unknown.data.message.requestId,
-      requestType: unknown.data.message.type,
-      error: `Unknown request ${unknown.data.message.type}`,
-      code: "unknown_schema",
-    });
+  private agentSnapshot(sessionId: string) {
+    return { id: sessionId, workspaceId: sessionId, status: "idle" };
   }
 
-  private agentSnapshot(agentId: string) {
-    return { id: agentId, workspaceId: `workspace-${agentId}`, status: "idle" };
+  private send(message: Record<string, unknown>): void {
+    this.socket?.send(JSON.stringify({ v: DAEMON_PROTOCOL_VERSION, ...message }));
   }
 
-  private sendAgentResponse(type: string, payload: Record<string, unknown>): void {
-    this.socket?.send(JSON.stringify({ type: "session", message: { type, payload } }));
-  }
-
-  private acceptHello(value: unknown): boolean {
-    const hello = z.object({ type: z.literal("hello") }).safeParse(value);
-    if (!hello.success) return false;
-    this.socket?.send(
-      JSON.stringify({
-        type: "session",
-        message: {
-          type: "status",
-          payload: {
-            status: "server_info",
-            serverId: `browser-${this.daemonId}`,
-            permissions: ["hub.execute"],
-            features: { providersSnapshot: true, hubAgentRpc: true, agentRequestReceipts: true },
-          },
-        },
-      }),
-    );
-    return true;
-  }
-
-  /**
-   * What the daemon says about an agent before Hub stores a trigger for it: the same catalog the
-   * editor's comboboxes were filled from, answered the way a real daemon answers
-   * (`agent-configuration-validator.ts` in getpaseo/paseo).
-   */
-  private acceptAgentValidation(value: unknown): boolean {
-    const envelope = z
-      .object({
-        type: z.literal("session"),
-        message: z.object({
-          type: z.literal("hub.execution.agent.validate.request"),
-          requestId: z.string(),
-          provider: z.string(),
-          model: z.string().optional(),
-          modeId: z.string().optional(),
-          thinkingOptionId: z.string().optional(),
-        }),
-      })
-      .safeParse(value);
-    if (!envelope.success) return false;
-    const request = envelope.data.message;
+  private validateAgent(request: Extract<DaemonRequest["operation"], { op: "catalog.validate" }>) {
     const provider = this.providerCatalog.find((entry) => entry.provider === request.provider);
     const issues: { path: string[]; message: string }[] = [];
     if (provider === undefined) {
@@ -6258,17 +6226,17 @@ class ContractDaemon {
         });
       }
       if (
-        request.modeId !== undefined &&
-        !(provider.modes ?? []).some((candidate) => candidate.id === request.modeId)
+        request.mode !== undefined &&
+        !(provider.modes ?? []).some(({ id }) => id === request.mode)
       ) {
         issues.push({
-          path: ["modeId"],
-          message: `Mode '${request.modeId}' is not available for provider '${request.provider}'`,
+          path: ["mode"],
+          message: `Mode '${request.mode}' is not available for provider '${request.provider}'`,
         });
       }
       if (
         request.thinkingOptionId !== undefined &&
-        !model?.thinkingOptions?.some((candidate) => candidate.id === request.thinkingOptionId)
+        !model?.thinkingOptions?.some(({ id }) => id === request.thinkingOptionId)
       ) {
         issues.push({
           path: ["thinkingOptionId"],
@@ -6276,76 +6244,7 @@ class ContractDaemon {
         });
       }
     }
-    this.socket?.send(
-      JSON.stringify({
-        type: "session",
-        message: {
-          type: "hub.execution.agent.validate.response",
-          payload: {
-            requestId: request.requestId,
-            valid: issues.length === 0,
-            issues,
-            error: null,
-          },
-        },
-      }),
-    );
-    return true;
-  }
-
-  private acceptProjectList(value: unknown): boolean {
-    if (this.projects === undefined) return false;
-    const envelope = z
-      .object({
-        type: z.literal("session"),
-        message: z.object({ type: z.literal("project.list.request"), requestId: z.string() }),
-      })
-      .safeParse(value);
-    if (!envelope.success) return false;
-    if (this.projects === "hold") return true;
-    this.sendAgentResponse("project.list.response", {
-      requestId: envelope.data.message.requestId,
-      projects: this.projects,
-    });
-    return true;
-  }
-
-  private acceptProviderRequest(value: unknown): boolean {
-    const envelope = z
-      .object({
-        type: z.literal("session"),
-        message: z.discriminatedUnion("type", [
-          z.object({
-            type: z.literal("get_providers_snapshot_request"),
-            requestId: z.string(),
-            cwd: z.string().optional(),
-          }),
-          z.object({
-            type: z.literal("refresh_providers_snapshot_request"),
-            requestId: z.string(),
-          }),
-        ]),
-      })
-      .safeParse(value);
-    if (!envelope.success) return false;
-    const request = envelope.data.message;
-    const message =
-      request.type === "refresh_providers_snapshot_request"
-        ? {
-            type: "refresh_providers_snapshot_response",
-            payload: { requestId: request.requestId, acknowledged: true },
-          }
-        : {
-            type: "get_providers_snapshot_response",
-            payload: {
-              requestId: request.requestId,
-              ...(request.cwd === undefined ? {} : { cwd: request.cwd }),
-              entries: this.providerCatalog,
-              generatedAt: new Date().toISOString(),
-            },
-          };
-    this.socket?.send(JSON.stringify({ type: "session", message }));
-    return true;
+    return { valid: issues.length === 0, issues };
   }
 }
 
@@ -6491,7 +6390,7 @@ const FIXTURE_BILLING_PLAN_EXPECTATIONS: readonly PublicBillingPlanExpectation[]
     },
     included: { seats: null, executionsPerMonth: null },
     features: [
-      { key: "hub-operation", label: "Paseo operates Hub", tooltip: null },
+      { key: "hub-operation", label: "Carniceria is managed for you", tooltip: null },
       {
         key: "managed-triggers",
         label: "Managed GitHub, Linear, Slack, Discord, schedules, and webhooks",
@@ -6537,8 +6436,8 @@ const HOSTILE_ORIGIN = "https://hostile.invalid";
 const JSON_TYPE = "application/json";
 const PROBLEM_TYPE = "application/problem+json";
 const ORGANIZATION_POST_PATHS = [
-  "/api/auth/paseo/create-organization",
-  "/api/auth/paseo/select-organization",
+  "/api/auth/carniceria/create-organization",
+  "/api/auth/carniceria/select-organization",
 ] as const;
 const TEXT_TYPE = "text/plain;charset=UTF-8";
 const HTML_TYPE = "text/html; charset=utf-8";
@@ -6556,7 +6455,7 @@ function manualFailureContracts(machineKey: string): readonly HttpContract[] {
         401,
         "unauthorized",
         "Authentication required",
-        "Provide an active Paseo organization credential in the Authorization: Bearer header.",
+        "Provide an active Carniceria organization credential in the Authorization: Bearer header.",
       ),
       PROBLEM_TYPE,
       { "x-request-id": "phase-zero-contract" },
@@ -6595,7 +6494,7 @@ function manualFailureContracts(machineKey: string): readonly HttpContract[] {
         401,
         "unauthorized",
         "Authentication required",
-        "Provide an active Paseo organization credential in the Authorization: Bearer header.",
+        "Provide an active Carniceria organization credential in the Authorization: Bearer header.",
       ),
       PROBLEM_TYPE,
       { "x-request-id": "phase-zero-contract" },
@@ -6610,7 +6509,7 @@ function manualFailureContracts(machineKey: string): readonly HttpContract[] {
         401,
         "unauthorized",
         "Authentication required",
-        "Provide an active Paseo organization credential in the Authorization: Bearer header.",
+        "Provide an active Carniceria organization credential in the Authorization: Bearer header.",
       ),
       PROBLEM_TYPE,
       { "x-request-id": "phase-zero-contract" },
@@ -6636,7 +6535,7 @@ function manualFailureContracts(machineKey: string): readonly HttpContract[] {
         "invalid_configuration_bundle",
         "Invalid configuration bundle",
         "Correct the canonical Hub bundle files and submit them again.",
-        [{ path: [".paseo/hub.yml"], message: "invalid YAML: line 2, column 1" }],
+        [{ path: [".carniceria/hub.yml"], message: "invalid YAML: line 2, column 1" }],
       ),
       PROBLEM_TYPE,
       {
@@ -6646,7 +6545,7 @@ function manualFailureContracts(machineKey: string): readonly HttpContract[] {
       },
       JSON.stringify({
         projectSlug: "default",
-        files: [{ path: ".paseo/hub.yml", content: "environments: [" }],
+        files: [{ path: ".carniceria/hub.yml", content: "environments: [" }],
       }),
     ),
     exact(
@@ -6698,49 +6597,6 @@ const WEBHOOK_SOURCE_CONTRACTS: readonly HttpContract[] = [
   exact("webhook requires a signature", "/webhook", "POST", 401, "Unauthorized", TEXT_TYPE),
 ];
 
-const ExecutionRequestSchema = z.object({
-  type: z.literal("session"),
-  message: z.discriminatedUnion("type", [
-    z.object({
-      type: z.literal("create_agent_request"),
-      requestId: z.string(),
-      background: z.boolean().optional(),
-      config: z
-        .object({
-          mcpServers: z.record(
-            z.string(),
-            z.object({
-              type: z.literal("http"),
-              url: z.string().url(),
-              headers: z.record(z.string(), z.string()).default({}),
-            }),
-          ),
-        })
-        .passthrough(),
-    }),
-    z.object({
-      type: z.literal("fetch_agent_request"),
-      requestId: z.string(),
-      agentId: z.string(),
-    }),
-    z.object({
-      type: z.literal("send_agent_message_request"),
-      requestId: z.string(),
-      agentId: z.string(),
-    }),
-    z.object({
-      type: z.enum([
-        "fetch_agents_request",
-        "agent.timeline.set_subscription.request",
-        "cancel_agent_request",
-        "archive_workspace_request",
-        "workspace.title.set.request",
-      ]),
-      requestId: z.string(),
-    }),
-  ]),
-});
-
 function exact(
   name: string,
   path: string,
@@ -6772,7 +6628,7 @@ function problemBody(
   issues?: readonly { path: readonly (string | number)[]; message: string }[],
 ): string {
   return JSON.stringify({
-    type: `https://paseo.sh/problems/${code.replaceAll("_", "-")}`,
+    type: `urn:carniceria:problem:${code.replaceAll("_", "-")}`,
     title,
     status,
     detail,
@@ -6792,6 +6648,7 @@ function daemonEnrollment(daemonId: string, credential: string) {
     idempotencyKey: randomUUID(),
     serverId: randomUUID(),
     daemonPublicKey: "built-contract-public-key",
+    permissions: ["hub.execute"],
     credentialVerifier: createHash("sha256").update(credential).digest("base64url"),
   };
 }

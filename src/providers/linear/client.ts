@@ -392,7 +392,7 @@ export function createLinearApiClient(options: {
     async createComment(input) {
       const result = CommentResponseSchema.parse(
         await graphql(request, await accessTokenFor(input.linearOrganizationId), {
-          query: `mutation PaseoComment($issueId: String!, $body: String!) {
+          query: `mutation CarniceriaComment($issueId: String!, $body: String!) {
             commentCreate(input: { issueId: $issueId, body: $body }) { success }
           }`,
           variables: { issueId: input.issueId, body: input.body },

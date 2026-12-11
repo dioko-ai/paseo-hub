@@ -24,6 +24,7 @@ import {
 import { projectSlugSchema } from "../project-slug.js";
 import {
   compareBundlePaths,
+  canonicalBundlePath,
   HUB_RESOURCE_PATH,
   WORKFLOW_DIRECTORY,
   WORKFLOW_PARTIAL_DIRECTORY,
@@ -83,7 +84,7 @@ export function compileHubBundle(input: readonly HubBundleFile[]): CompiledHubBu
   if (Object.hasOwn(resource, "triggers")) {
     throw issue(
       [HUB_RESOURCE_PATH, "triggers"],
-      "Monolithic triggers are not accepted; move each trigger to .paseo/workflows/<workflow>.yml.",
+      "Monolithic triggers are not accepted; move each trigger to .carniceria/workflows/<workflow>.yml.",
     );
   }
   rejectResourceKeys(resource);
@@ -96,7 +97,7 @@ export function compileHubBundle(input: readonly HubBundleFile[]): CompiledHubBu
   if (workflowFiles.length === 0) {
     throw issue(
       [WORKFLOW_DIRECTORY],
-      "at least one direct .paseo/workflows/<workflow>.yml document is required",
+      "at least one direct .carniceria/workflows/<workflow>.yml document is required",
     );
   }
   const triggers: unknown[] = [];
@@ -174,11 +175,12 @@ function normalizeBundleFiles(input: readonly HubBundleFile[]): Map<string, HubB
     if (typeof candidate.path !== "string" || typeof candidate.content !== "string") {
       throw issue(["files", index], "bundle entries require string path and content");
     }
-    validateBundlePath(candidate.path);
-    if (files.has(candidate.path)) {
+    const path = canonicalBundlePath(candidate.path);
+    validateBundlePath(path);
+    if (files.has(path)) {
       throw issue([candidate.path], "duplicate/conflicting bundle entry");
     }
-    files.set(candidate.path, { path: candidate.path, content: candidate.content });
+    files.set(path, { path, content: candidate.content });
   }
   return files;
 }
@@ -192,8 +194,8 @@ function validateBundlePath(path: string): void {
   ) {
     throw issue([path], "unsafe bundle path");
   }
-  if (path === ".paseo/hub.toml" || path.endsWith(".toml")) {
-    throw issue([path], "TOML is not accepted; use .paseo/hub.yml and workflow .yml files");
+  if (path === ".carniceria/hub.toml" || path.endsWith(".toml")) {
+    throw issue([path], "TOML is not accepted; use .carniceria/hub.yml and workflow .yml files");
   }
   if (path === HUB_RESOURCE_PATH) return;
   if (path.startsWith(`${WORKFLOW_PARTIAL_DIRECTORY}/`)) {
@@ -205,7 +207,7 @@ function validateBundlePath(path: string): void {
   if (path.startsWith(`${WORKFLOW_DIRECTORY}/`)) {
     const relative = path.slice(`${WORKFLOW_DIRECTORY}/`.length);
     if (relative.includes("/")) {
-      throw issue([path], "workflow YAML must be a direct child of .paseo/workflows/");
+      throw issue([path], "workflow YAML must be a direct child of .carniceria/workflows/");
     }
     if (relative.endsWith(".yaml")) {
       throw issue([path], "workflow files must use the .yml extension");
@@ -293,7 +295,7 @@ function validateWorkflowFile(workflow: Record<string, unknown>, sourceFile: str
   if (workflow["on"] === "webhook.received") {
     throw issue(
       [sourceFile, "on"],
-      "Define webhook.received in .paseo/triggers/<trigger>.yml and use paseo hub deploy.",
+      "Define webhook.received in .carniceria/triggers/<trigger>.yml and install it from the Triggers page or the public API.",
     );
   }
   for (const field of ["uses", "workflow", "workflows", "call", "environment", "agent"]) {
@@ -357,7 +359,7 @@ function resolvePartials(
   }
   for (const path of requested.toSorted()) {
     if (!path.startsWith(`${WORKFLOW_PARTIAL_DIRECTORY}/`)) {
-      throw issue([path], "prompt includes must resolve under .paseo/workflows/partials/");
+      throw issue([path], "prompt includes must resolve under .carniceria/workflows/partials/");
     }
     const file = files.get(path);
     if (file === undefined) throw issue([path], "prompt partial is missing from the bundle");

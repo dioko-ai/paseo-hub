@@ -160,7 +160,7 @@ function createSessionMcpServer(
   completionTokenSecret: string,
 ): Server {
   const server = new Server(
-    { name: "paseo-hub-session", version: "1.0.0" },
+    { name: "carniceria-session", version: "1.0.0" },
     { capabilities: { tools: {} } },
   );
   server.setRequestHandler("tools/list", () => ({
@@ -216,7 +216,7 @@ function createExecutionMcpServer(
   materializedOutputs: readonly MaterializedOutputCapability[],
 ): Server {
   const server = new Server(
-    { name: "paseo-hub-execution", version: "1.0.0" },
+    { name: "carniceria-execution", version: "1.0.0" },
     { capabilities: { tools: {} } },
   );
   const tools = executionToolDefinitions(
@@ -379,7 +379,7 @@ async function executeOutputCall(
     await options.outputs.execute({
       agentExecutionId: execution.id,
       attemptId: attempt.id,
-      ...(url === undefined ? {} : { openInPaseoUrl: url }),
+      ...(url === undefined ? {} : { executionUrl: url }),
       toolType: output.declaration.type,
       args,
       outputContext: execution.outputContext,

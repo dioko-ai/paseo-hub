@@ -1,7 +1,11 @@
+import { z } from "zod";
+import { ProductRequestError } from "../auth/organization-access.js";
 import type { AuthServer } from "../auth/server.js";
+import { DaemonResponseLostError, type DaemonConnection } from "../daemons/protocol.js";
+import { DAEMON_TIMELINE_PAGE_SIZE } from "../daemons/timeline-contract.js";
 import type { Database } from "../db/types.js";
 import { displayFailureReason } from "../entitlements/denial.js";
-import { resolveRouteTenant } from "../projects/access.js";
+import { isTenantRouteNotFoundError, resolveRouteTenant } from "../projects/access.js";
 import { formatInvocationRejection } from "../triggers/invocation.js";
 import { ACTIVITY_PAGE_SIZE, type ActivityQuery } from "./query-contract.js";
 import type {
@@ -57,6 +61,28 @@ export type ActivityRecord =
   | { kind: "unmatched"; event: UnmatchedEventDetailView }
   | { kind: "missing" };
 
+const timelineInput = z.object({
+  scope: z.object({
+    organizationSlug: z.string().min(1).max(100),
+    runId: z.uuid(),
+    executionId: z.uuid(),
+  }),
+  after: z
+    .string()
+    .max(16)
+    .regex(/^[0-9]+$/u)
+    .transform(Number)
+    .pipe(z.int().nonnegative()),
+  limit: z
+    .string()
+    .max(2)
+    .regex(/^[0-9]+$/u)
+    .transform(Number)
+    .pipe(z.int().min(1).max(DAEMON_TIMELINE_PAGE_SIZE)),
+});
+
+const timelineHeaders = { "cache-control": "private, no-store" };
+
 /**
  * The organization's runs and unmatched events, as Activity lists and opens them. The query is
  * already in its parsed shape: the URL contract owns every default and every bound.
@@ -98,6 +124,66 @@ export class ActivityDashboard {
       : { kind: "unmatched", event: { ...event, receivedAt: event.receivedAt.toISOString() } };
   }
 
+  async timeline(
+    request: Request,
+    scope: unknown,
+    connectionForDaemon: (daemonId: string) => DaemonConnection | undefined,
+  ): Promise<Response> {
+    const query = new URL(request.url).searchParams;
+    const input = timelineInput.safeParse({
+      scope,
+      after: query.get("after") ?? "0",
+      limit: query.get("limit") ?? String(DAEMON_TIMELINE_PAGE_SIZE),
+    });
+    if (!input.success) return timelineResponse("invalid_request", 400);
+    const {
+      scope: { organizationSlug, runId, executionId },
+      after,
+      limit,
+    } = input.data;
+    let organizationId: string;
+    try {
+      organizationId = (await this.organization(request, organizationSlug)).id;
+    } catch (error) {
+      if (isTenantRouteNotFoundError(error)) return timelineResponse("not_found", 404);
+      if (error instanceof ProductRequestError) {
+        return timelineResponse("access_denied", error.response().status);
+      }
+      throw error;
+    }
+
+    const target = await this.database.activity.findRunExecutionHost(
+      organizationId,
+      runId,
+      executionId,
+    );
+    if (target === undefined) return timelineResponse("not_found", 404);
+    if (target.daemonId === null) return timelineResponse("unassigned");
+    const daemon = await this.database.findDaemonForOrganization(organizationId, target.daemonId);
+    if (daemon?.status !== "active" || !daemon.permissions.includes("hub.execute")) {
+      return timelineResponse("host_unavailable");
+    }
+    const connection = connectionForDaemon(daemon.id);
+    if (connection === undefined) return timelineResponse("offline");
+    if (connection.readTimeline === undefined) return timelineResponse("host_unavailable");
+
+    try {
+      const page = await connection.readTimeline(executionId, {
+        after,
+        limit,
+        signal: request.signal,
+      });
+      if (connectionForDaemon(daemon.id)?.agents !== connection.agents) {
+        return timelineResponse("offline");
+      }
+      return Response.json(page, { headers: timelineHeaders });
+    } catch (error) {
+      if (error instanceof DaemonResponseLostError) return timelineResponse("offline");
+      // Replay errors can originate on the host. Their details can contain conversation text.
+      return timelineResponse("history_unavailable", 502);
+    }
+  }
+
   private async organization(request: Request, organizationSlug: string) {
     const { tenant } = await resolveRouteTenant(this.auth, this.database, request, {
       organizationSlug,
@@ -124,6 +210,10 @@ export class ActivityDashboard {
       rows: page.rows.map(receivedOnWire),
     };
   }
+}
+
+function timelineResponse(status: string, httpCode = 200): Response {
+  return Response.json({ status }, { status: httpCode, headers: timelineHeaders });
 }
 
 function runDetailView(run: ActivityRunDetail): ActivityRunDetailView {

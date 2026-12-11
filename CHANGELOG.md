@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- Carniceria runs Codex through its own enrolled host daemon.
+- Activity reads live events and saved conversation history from the host.
+- The host importer preserves the existing enrollment and native Codex threads.
+  See the [daemon cutover guide](docs/daemon-cutover.md) for migration and rollback.
+
 ## 0.12.0 - 2026-11-26
 
 Upgrade your Paseo daemons to v0.17.5 before you upgrade Hub. Hub 0.12.0 applies five additive database migrations (0050 to 0054) on start. No environment variable is required.

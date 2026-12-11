@@ -9,7 +9,7 @@ import { afterEach, beforeEach, it } from "vitest";
 import { embeddedDatabaseRuntime, type DatabaseRuntimeBundle } from "./index.js";
 
 const LOCK_FILE_NAME = ".paseo-hub.lock";
-const ALREADY_IN_USE = /already in use by another Paseo Hub process/;
+const ALREADY_IN_USE = /already in use by another Carniceria process/;
 
 let root: string;
 let activeRuntime: DatabaseRuntimeBundle | undefined;

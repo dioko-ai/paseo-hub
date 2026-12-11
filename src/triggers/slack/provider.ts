@@ -455,7 +455,7 @@ export function createSlackTriggerProvider(options: {
     },
     async onMachineTerminated(context, reason, reactionState) {
       if (reason === "launch_failed" || reason === "daemon_disconnected") {
-        return failWithNotice(context, `Paseo agent failed: ${reason}`, reactionState);
+        return failWithNotice(context, `Agent failed: ${reason}`, reactionState);
       }
       const target = reactionTarget(context);
       await removeLegacyReaction(options.client, target, reactionState);

@@ -21,22 +21,18 @@ describe("the sidebar help item", () => {
     assert.match(markup, /Help/u);
     assert.match(markup, /aria-expanded="false"/u);
     // Nothing about support is on screen before the popover opens.
-    assert.doesNotMatch(markup, /discord/iu);
-    assert.doesNotMatch(markup, /paseo\.sh/u);
+    assert.doesNotMatch(markup, /Report an issue/u);
   });
 });
 
 describe("the help popover's copy", () => {
-  it("offers the Discord channel and the mailbox, each as a working link", () => {
+  it("links to the project's issue tracker", () => {
     const markup = renderToStaticMarkup(<HelpChannels />);
-
-    assert.match(markup, /href="https:\/\/discord\.gg\/[A-Za-z0-9]+"/u);
-    assert.match(markup, /#paseo-hub/u);
-    assert.match(markup, /href="mailto:hello@paseo\.sh"/u);
-    assert.match(markup, />hello@paseo\.sh</u);
+    assert.match(markup, /href="https:\/\/github\.com\/dioko-ai\/carniceria\/issues"/u);
+    assert.match(markup, />Report an issue</u);
   });
 
-  it("opens Discord in a new tab without handing it this session", () => {
+  it("opens the issue tracker in a new tab without handing it this session", () => {
     const markup = renderToStaticMarkup(<HelpChannels />);
 
     assert.match(markup, /target="_blank"[^>]*rel="noreferrer"/u);

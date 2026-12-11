@@ -68,7 +68,7 @@ describe("account and organization boundary", () => {
     assert.equal(await alice.createOrganizationWithMetadata(), 400);
   });
 
-  it("opens a recorded agent only for a member of the execution's organization", async () => {
+  it("opens execution activity only for a member of the execution's organization", async () => {
     const hub = await startAccounts(postgres);
     const owner = await hub.signUp("Owner", "launcher-owner@example.com");
     const studio = await owner.createOrganization("Private Studio");
@@ -89,18 +89,11 @@ describe("account and organization boundary", () => {
       assert.equal(await denied.text(), "Not Found");
     }
 
-    assert.equal((await hub.openExecution(owner.request(path))).status, 404);
-    await hub.attachAgent(resources, "agent/launcher");
     const allowed = await hub.openExecution(owner.request(path));
-    assert.equal(allowed.status, 200);
+    assert.equal(allowed.status, 303);
     assert.equal(allowed.headers.get("cache-control"), "no-store");
-    const page = await allowed.text();
-    assert.match(page, /href="paseo:\/\/h\/server-launcher\/agent\/agent%2Flauncher"/u);
-    assert.match(page, /href=".*[?]view=run"/u);
-    // An execution no trigger run started lands on the organization's Activity.
-    const run = await hub.openExecution(owner.request(`${path}?view=run`));
-    assert.equal(run.status, 303);
-    assert.match(run.headers.get("location") ?? "", /^\/o\/private-studio[\w-]*\/activity$/u);
+    assert.match(allowed.headers.get("location") ?? "", /^\/o\/private-studio[\w-]*\/activity$/u);
+    assert.equal(await allowed.text(), "");
   });
 
   it("requires an explicit valid active membership and fails closed when it goes stale", async () => {
@@ -363,7 +356,7 @@ describe("account and organization boundary", () => {
       headers: {
         cookie: "session=operator",
         origin: "https://hub.example.test",
-        "x-paseo-trusted-request-origin": "https://hub.example.test",
+        "x-carniceria-trusted-request-origin": "https://hub.example.test",
       },
     });
 
@@ -788,10 +781,6 @@ class PaseoAccounts {
     );
   }
 
-  async attachAgent(ids: ResourceIds, agentId: string): Promise<void> {
-    await this.database.attachAgentToExecution(ids.execution, ids.daemon, agentId);
-  }
-
   async seedResources(organizationId: string, suffix: string): Promise<ResourceIds> {
     const projectId = randomUUID();
     await this.query(
@@ -934,7 +923,7 @@ class AccountBrowser {
 
   async createOrganizationWithMetadata(): Promise<number> {
     return (
-      await this.post("/api/auth/paseo/create-organization", {
+      await this.post("/api/auth/carniceria/create-organization", {
         name: "Unbounded",
         metadata: { plan: "phase-two" },
       })
@@ -956,7 +945,7 @@ class AccountBrowser {
   }
 
   async state(): Promise<AccountState> {
-    const response = await this.get("/api/auth/paseo/state");
+    const response = await this.get("/api/auth/carniceria/state");
     assert.equal(response.status, 200);
     return accountStateSchema.parse(await response.json());
   }
@@ -968,7 +957,7 @@ class AccountBrowser {
   }
 
   async createOrganization(name: string): Promise<string> {
-    const response = await this.post("/api/auth/paseo/create-organization", { name });
+    const response = await this.post("/api/auth/carniceria/create-organization", { name });
     assert.equal(response.status, 201);
     return z.object({ organizationId: z.string() }).parse(await response.json()).organizationId;
   }
@@ -978,17 +967,17 @@ class AccountBrowser {
   }
 
   async selectUnavailableOrganization(organizationId: string): Promise<number> {
-    return (await this.post("/api/auth/paseo/select-organization", { organizationId })).status;
+    return (await this.post("/api/auth/carniceria/select-organization", { organizationId })).status;
   }
 
   async invite(email: string, role: "admin" | "member"): Promise<InvitationCredential> {
-    const response = await this.post("/api/auth/paseo/create-invitation", { email, role });
+    const response = await this.post("/api/auth/carniceria/create-invitation", { email, role });
     assert.equal(response.status, 201);
     return z.object({ id: z.string(), link: z.string() }).parse(await response.json());
   }
 
   async createInvitation(email: string, role: "admin" | "member"): Promise<number> {
-    return (await this.post("/api/auth/paseo/create-invitation", { email, role })).status;
+    return (await this.post("/api/auth/carniceria/create-invitation", { email, role })).status;
   }
 
   async createInvitationDenied(
@@ -1001,7 +990,7 @@ class AccountBrowser {
     limit: number | null;
     current: number | null;
   }> {
-    const response = await this.post("/api/auth/paseo/create-invitation", { email, role });
+    const response = await this.post("/api/auth/carniceria/create-invitation", { email, role });
     assert.equal(response.status, 409);
     return z
       .object({
@@ -1024,7 +1013,7 @@ class AccountBrowser {
 
   async createInvitationWithTenantOverride(organizationId: string): Promise<number> {
     return (
-      await this.post("/api/auth/paseo/create-invitation", {
+      await this.post("/api/auth/carniceria/create-invitation", {
         email: "target@example.com",
         role: "member",
         organizationId,
@@ -1033,11 +1022,11 @@ class AccountBrowser {
   }
 
   async cancelInvitation(invitationId: string): Promise<number> {
-    return (await this.post("/api/auth/paseo/cancel-invitation", { invitationId })).status;
+    return (await this.post("/api/auth/carniceria/cancel-invitation", { invitationId })).status;
   }
 
   async acceptInvitation(invitationId: string): Promise<number> {
-    return (await this.post("/api/auth/paseo/accept-invitation", { invitationId })).status;
+    return (await this.post("/api/auth/carniceria/accept-invitation", { invitationId })).status;
   }
 
   async acceptInvitationSuccessfully(invitationId: string): Promise<void> {
@@ -1046,15 +1035,15 @@ class AccountBrowser {
 
   async acceptConcurrently(invitationId: string): Promise<number[]> {
     const responses = await Promise.all([
-      this.post("/api/auth/paseo/accept-invitation", { invitationId }),
-      this.post("/api/auth/paseo/accept-invitation", { invitationId }),
+      this.post("/api/auth/carniceria/accept-invitation", { invitationId }),
+      this.post("/api/auth/carniceria/accept-invitation", { invitationId }),
     ]);
     return responses.map(({ status }) => status);
   }
 
   async changeRole(memberId: string, role: "owner" | "admin" | "member"): Promise<number> {
     return (
-      await this.post("/api/auth/paseo/change-member-role", {
+      await this.post("/api/auth/carniceria/change-member-role", {
         memberId,
         role,
       })
@@ -1069,29 +1058,29 @@ class AccountBrowser {
   }
 
   async removeMember(memberId: string): Promise<number> {
-    return (await this.post("/api/auth/paseo/remove-member", { memberId })).status;
+    return (await this.post("/api/auth/carniceria/remove-member", { memberId })).status;
   }
 
   async lastOwnerRace(memberId: string): Promise<number[]> {
     const responses = await Promise.all([
-      this.post("/api/auth/paseo/change-member-role", { memberId, role: "member" }),
-      this.post("/api/auth/paseo/remove-member", { memberId }),
+      this.post("/api/auth/carniceria/change-member-role", { memberId, role: "member" }),
+      this.post("/api/auth/carniceria/remove-member", { memberId }),
     ]);
     return responses.map(({ status }) => status);
   }
 
   async teamMutationStatuses(): Promise<number[]> {
     const responses = await Promise.all([
-      this.post("/api/auth/paseo/create-invitation", {
+      this.post("/api/auth/carniceria/create-invitation", {
         email: "target@example.com",
         role: "member",
       }),
-      this.post("/api/auth/paseo/cancel-invitation", { invitationId: randomUUID() }),
-      this.post("/api/auth/paseo/change-member-role", {
+      this.post("/api/auth/carniceria/cancel-invitation", { invitationId: randomUUID() }),
+      this.post("/api/auth/carniceria/change-member-role", {
         memberId: randomUUID(),
         role: "member",
       }),
-      this.post("/api/auth/paseo/remove-member", { memberId: randomUUID() }),
+      this.post("/api/auth/carniceria/remove-member", { memberId: randomUUID() }),
     ]);
     return responses.map(({ status }) => status);
   }
@@ -1120,7 +1109,7 @@ class AccountBrowser {
 
   private get(path: string): Promise<Response> {
     const request = this.request(path);
-    if (path.startsWith("/api/auth/paseo/")) {
+    if (path.startsWith("/api/auth/carniceria/")) {
       assert.ok(this.auth.browserAccount !== undefined);
       return this.auth.browserAccount(request);
     }
@@ -1138,7 +1127,7 @@ class AccountBrowser {
       },
       body: JSON.stringify(body),
     });
-    if (path.startsWith("/api/auth/paseo/")) {
+    if (path.startsWith("/api/auth/carniceria/")) {
       assert.ok(this.auth.browserAccount !== undefined);
       return this.auth.browserAccount(request);
     }

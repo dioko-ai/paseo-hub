@@ -16,7 +16,7 @@ type Tone = "success" | "warning" | "danger" | "neutral";
  * place to be reviewed.
  *
  * Bold `term` segments are labels the external portal uses verbatim. Do not reword them to match
- * Paseo's vocabulary; the operator is reading them off another company's screen.
+ * Carniceria's vocabulary; the operator is reading them off another company's screen.
  */
 export type StepSegment =
   | { kind: "text"; value: string }
@@ -431,7 +431,7 @@ export const SLACK_GUIDE: ProviderGuide = {
           manifest: true,
         },
         slackStep(
-          "Under Basic Information → App-Level Tokens, generate a token named Paseo with connections:write.",
+          "Under Basic Information → App-Level Tokens, generate a token named Carniceria with connections:write.",
         ),
         slackStep("Under OAuth & Permissions, install the app and copy the Bot User OAuth Token."),
       ],
@@ -721,12 +721,12 @@ export function slackManifest(
       ? `    request_url: ${origin}${eventsPath}\n`
       : "";
   return `display_information:
-  name: Paseo
+  name: Carniceria
 features:
   agent_view:
     agent_description: Runs coding work from Slack mentions.
   bot_user:
-    display_name: Paseo
+    display_name: Carniceria
     always_online: false
 oauth_config:
 ${webhook}  scopes:

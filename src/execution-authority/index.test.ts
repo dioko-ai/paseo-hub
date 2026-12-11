@@ -67,8 +67,8 @@ describe("Hub execution authority", () => {
         },
       });
       const authoredEnv = {
-        SOME_TOKEN: "prefix-${{ paseo.connections.some-connection.token }}",
-        SAME_TOKEN: "${{ paseo.connections.some-connection.token }}",
+        SOME_TOKEN: "prefix-${{ carniceria.connections.some-connection.token }}",
+        SAME_TOKEN: "${{ carniceria.connections.some-connection.token }}",
       };
 
       const launch = await authority.materialize({
@@ -86,8 +86,8 @@ describe("Hub execution authority", () => {
       assert.equal(launchEnv["GH_TOKEN"], undefined);
       assert.equal(launchEnv["GIT_CONFIG_COUNT"], undefined);
       assert.deepEqual(authoredEnv, {
-        SOME_TOKEN: "prefix-${{ paseo.connections.some-connection.token }}",
-        SAME_TOKEN: "${{ paseo.connections.some-connection.token }}",
+        SOME_TOKEN: "prefix-${{ carniceria.connections.some-connection.token }}",
+        SAME_TOKEN: "${{ carniceria.connections.some-connection.token }}",
       });
       await authority.onExecutionTerminal("execution-discord");
       assert.deepEqual(connectionRevocations, ["some-connection-token"]);
@@ -326,7 +326,7 @@ describe("Hub execution authority", () => {
         executionId: "durable-status-race",
         projectId: "project-1",
         triggerContext: { provider: "manual" },
-        env: { TOKEN: "${{ paseo.connections.some-connection.token }}" },
+        env: { TOKEN: "${{ carniceria.connections.some-connection.token }}" },
       }),
       /terminal execution/iu,
     );
@@ -371,7 +371,7 @@ describe("Hub execution authority", () => {
       executionId: "terminal-during-final-query",
       projectId: "project-1",
       triggerContext: { provider: "manual" },
-      env: { TOKEN: "${{ paseo.connections.some-connection.token }}" },
+      env: { TOKEN: "${{ carniceria.connections.some-connection.token }}" },
     });
     await finalQueryObserved;
     const terminal = authority.onExecutionTerminal("terminal-during-final-query");
@@ -690,7 +690,7 @@ describe("Hub execution authority", () => {
         ...restartInput(),
         executionId: slug,
         github: undefined,
-        env: { TOKEN: "prefix-${{ paseo.connections." + slug + ".token }}" },
+        env: { TOKEN: "prefix-${{ carniceria.connections." + slug + ".token }}" },
       });
     }
     await first.stop();
@@ -701,7 +701,7 @@ describe("Hub execution authority", () => {
         ...restartInput(),
         executionId: slug,
         github: undefined,
-        env: { TOKEN: "prefix-${{ paseo.connections." + slug + ".token }}" },
+        env: { TOKEN: "prefix-${{ carniceria.connections." + slug + ".token }}" },
       };
       assert.equal(await replacement.canResume(input), true);
       assert.deepEqual(await replacement.materialize(input), {

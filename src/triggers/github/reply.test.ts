@@ -20,7 +20,7 @@ describe("GitHub reply output", () => {
     "posts a comment to the originating issue or pull request (%s URL)",
     async (urlForm) => {
       const url = "https://hub.example/open/executions/00000000-0000-4000-8000-000000000001";
-      const link = `[Open in Paseo](${url})`;
+      const link = `[View run in Carniceria](${url})`;
       const content = {
         missing: "Shipped.",
         linked: "Existing: " + link,
@@ -48,7 +48,7 @@ describe("GitHub reply output", () => {
         agentExecutionId: "execution-1",
         toolType: "github.reply",
         args: { content },
-        openInPaseoUrl: url,
+        executionUrl: url,
         outputContext,
       });
 
@@ -79,7 +79,7 @@ describe("GitHub reply output", () => {
       agentExecutionId: "execution-1",
       toolType: "github.reply",
       args: { content },
-      openInPaseoUrl: "https://hub.example/open/executions/00000000-0000-4000-8000-000000000001",
+      executionUrl: "https://hub.example/open/executions/00000000-0000-4000-8000-000000000001",
       outputContext: {
         provider: "github",
         target: { installationId: 42, repository: "getpaseo/hub" },

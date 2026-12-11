@@ -1,631 +1,427 @@
-import { DaemonAgents } from "./agents/index.js";
-import { createHash, randomUUID, timingSafeEqual } from "node:crypto";
+import { randomUUID } from "node:crypto";
 import type { IncomingMessage } from "node:http";
 import type { Duplex } from "node:stream";
-import { WebSocket, WebSocketServer, type RawData } from "ws";
+import { WebSocket, WebSocketServer } from "ws";
 import { z } from "zod";
 import type { Logger } from "pino";
 import type { Database, DaemonRecord } from "../db/types.js";
 import { reportFailure, type FailureKind } from "../failures/index.js";
 import { logger as defaultLogger } from "../logger.js";
+import { GetProvidersSnapshotResponseSchema } from "../hub/protocol.js";
+import { DaemonAgentError, DaemonAgents } from "./agents/index.js";
 import {
-  HubExecutionAgentValidateRequestSchema,
-  HubExecutionAgentValidateResponseSchema,
-  GetProvidersSnapshotRequestSchema,
-  GetProvidersSnapshotResponseSchema,
-  RefreshProvidersSnapshotRequestSchema,
-  RefreshProvidersSnapshotResponseSchema,
-  ProjectListRequestSchema,
-  ProjectListResponseSchema,
-  HubExecutionOutboundSchema,
-  HubDaemonHelloSchema,
-  HubDaemonServerInfoEnvelopeSchema,
-} from "../hub/protocol.js";
-import type { DaemonConnection, DaemonConnections, DaemonProject } from "./protocol.js";
-import type { HubProviderSnapshot } from "../hub/protocol.js";
+  DaemonResponseLostError,
+  type DaemonConnection,
+  type DaemonConnections,
+} from "./protocol.js";
+import {
+  DAEMON_ID_HEADER,
+  DAEMON_MAX_FRAME_BYTES,
+  DAEMON_MAX_PENDING_REQUESTS,
+  DAEMON_PROTOCOL_HEADER,
+  DAEMON_PROTOCOL_VERSION,
+  DaemonInboundSchema,
+  DaemonRequestSchema,
+  type DaemonOperation,
+} from "./wire.js";
+import { DAEMON_TIMELINE_PAGE_SIZE, DaemonTimelinePageSchema } from "./timeline-contract.js";
+import { matchesDaemonCredential } from "./registration.js";
 
-interface PendingAgentValidationRequest {
-  kind: "agent-validation";
-  generation: number;
-  timer?: ReturnType<typeof setTimeout>;
-  resolve(value: { valid: true } | { valid: false; issues: readonly AgentValidationIssue[] }): void;
-  reject(error: Error): void;
-}
-interface PendingProviderSnapshotRequest {
-  kind: "provider-snapshot";
-  generation: number;
-  timer?: ReturnType<typeof setTimeout>;
-  resolve(value: HubProviderSnapshot): void;
-  reject(error: Error): void;
-}
-interface PendingProviderRefreshRequest {
-  kind: "provider-refresh";
-  generation: number;
-  timer?: ReturnType<typeof setTimeout>;
-  resolve(): void;
-  reject(error: Error): void;
-}
-interface PendingProjectListRequest {
-  kind: "project-list";
-  generation: number;
-  timer?: ReturnType<typeof setTimeout>;
-  resolve(value: readonly DaemonProject[]): void;
-  reject(error: Error): void;
-}
-interface AgentValidationIssue {
-  path: readonly (string | number)[];
-  message: string;
-}
-type PendingRequest =
-  | PendingAgentValidationRequest
-  | PendingProviderSnapshotRequest
-  | PendingProviderRefreshRequest
-  | PendingProjectListRequest;
-
-type PendingRequestInput =
-  | Omit<PendingAgentValidationRequest, "timer">
-  | Omit<PendingProviderSnapshotRequest, "timer">
-  | Omit<PendingProviderRefreshRequest, "timer">
-  | Omit<PendingProjectListRequest, "timer">;
-
-/**
- * How long Hub waits for optional project suggestions before expiring the request.
- * Provider discovery and refresh operations can legitimately run up to 120s on the daemon, so
- * this short deadline applies only to project listing.
- */
-const DEFAULT_PROJECT_LIST_TIMEOUT_MS = 15_000;
-
-/**
- * How long shutdown waits for a daemon to answer the 1001 close frame before dropping its socket.
- * `ws` alone waits 30 seconds, longer than supervisors wait before killing Hub.
- */
+const DEFAULT_RPC_TIMEOUT_MS = 30_000;
+const BACKPRESSURE_RETRY_MS = 50;
+const TIMELINE_RPC_TIMEOUT_MS = 5_000;
+const HEARTBEAT_MS = 20_000;
 const SHUTDOWN_CLOSE_TIMEOUT_MS = 1_000;
 
-/**
- * How a daemon says it will not list its projects for Hub: one that predates sharing them
- * refuses the session, and one that predates the request does not know its name. Neither is a
- * failure to report; the daemon offers no projects.
- */
-const PROJECT_LIST_WITHHELD = new Set(["access_denied", "unknown_schema"]);
-interface ActiveSocket {
-  agents: DaemonAgents;
-  generation: number;
-  socket: WebSocket;
-  daemon: DaemonRecord;
-  ready: boolean;
-  presenceReady: Promise<void>;
-  providerSnapshotSupported: boolean;
-  sessionProtocol: DaemonSessionProtocol;
+const ProjectsSchema = z.array(
+  z.object({ id: z.string(), name: z.string(), rootPath: z.string() }),
+);
+const AgentValidationSchema = z.discriminatedUnion("valid", [
+  z.object({ valid: z.literal(true) }),
+  z.object({
+    valid: z.literal(false),
+    issues: z.array(
+      z.object({
+        path: z.array(z.union([z.string(), z.number()])),
+        message: z.string(),
+      }),
+    ),
+  }),
+]);
+
+interface PendingRequest {
+  resolve(value: unknown): void;
+  reject(error: Error): void;
 }
 
-export type DaemonSessionProtocol = "legacy" | "session-v1";
+interface ActiveSocket {
+  daemon: DaemonRecord;
+  socket: WebSocket;
+  agents: DaemonAgents;
+  requests: Map<string, PendingRequest>;
+  ready: boolean;
+  sawPong: boolean;
+}
 
-const DAEMON_SESSION_PROTOCOL_HEADER = "x-paseo-session-protocol";
-const DAEMON_SESSION_PROTOCOL_VERSION = "1";
-
-type DaemonConnectedHandler = (daemon: DaemonRecord) => void | Promise<void>;
-type DaemonRevokedHandler = (daemon: DaemonRecord) => void | Promise<void>;
+type DaemonHandler = (daemon: DaemonRecord) => void | Promise<void>;
 
 export class ActiveDaemonRegistry implements DaemonConnections {
   private readonly active = new Map<string, ActiveSocket>();
-  private readonly pendingByDaemon = new Map<string, Map<string, PendingRequest>>();
-  private readonly connectedHandlers = new Set<DaemonConnectedHandler>();
-  private readonly revokedHandlers = new Set<DaemonRevokedHandler>();
-  private readonly presenceWrites = new Set<Promise<void>>();
-  private generation = 0;
+  private readonly connectedHandlers = new Set<DaemonHandler>();
+  private readonly revokedHandlers = new Set<DaemonHandler>();
+  private readonly presenceWrites = new Map<string, Promise<void>>();
   private stopping = false;
 
   constructor(
     private readonly database: Pick<Database, "setDaemonPresence" | "touchDaemon">,
-    private readonly clock: DaemonClock = systemDaemonClock,
+    private readonly clock: DaemonClock = { nowDate: () => new Date() },
     private readonly failureLogger: Pick<Logger, "warn" | "error"> = defaultLogger,
-    private readonly projectListTimeoutMs: number = DEFAULT_PROJECT_LIST_TIMEOUT_MS,
+    private readonly projectListTimeoutMs = 15_000,
   ) {}
 
-  accept(
-    daemon: DaemonRecord,
-    socket: WebSocket,
-    sessionProtocol: DaemonSessionProtocol = "session-v1",
-  ): void {
+  accept(daemon: DaemonRecord, socket: WebSocket): void {
     const previous = this.active.get(daemon.id);
-    if (previous) this.rejectGeneration(daemon.id, previous.generation);
     const active: ActiveSocket = {
-      agents: new DaemonAgents(
-        (frame) => socket.send(frame),
-        () => this.clock.nowDate(),
-        (error, operation) => this.report(error, operation, daemon.id),
-      ),
-      generation: ++this.generation,
-      socket,
       daemon,
+      socket,
+      requests: new Map(),
       ready: false,
-      presenceReady: Promise.resolve(),
-      providerSnapshotSupported: false,
-      sessionProtocol,
+      sawPong: true,
+      agents: new DaemonAgents(
+        (operation, timeout) => this.request(active, operation, timeout),
+        () => this.clock.nowDate(),
+      ),
     };
     this.active.set(daemon.id, active);
-    previous?.agents.close();
-    previous?.socket.close(4001, "replaced");
-    socket.on("message", (data) => this.receive(active, readText(data)));
-    socket.on("error", (error) => {
-      // A peer that sends a malformed control frame (e.g. an invalid close
-      // status code) makes the `ws` receiver emit `error` on this socket.
-      // Node's EventEmitter rethrows unlistened `error` events as an
-      // uncaught exception, which without this listener kills the whole
-      // Hub process over one bad daemon connection. Report and let the
-      // subsequent `close` event drive the normal offline-presence cleanup.
-      this.report(error, "daemon.socket.error", daemon.id, "network");
+    if (previous !== undefined) {
+      this.disconnect(previous);
+      previous.socket.close(4001, "replaced");
+    }
+
+    const readyTimeout = setTimeout(() => {
+      if (!active.ready) socket.close(4400, "daemon ready timeout");
+    }, 5_000);
+    const heartbeat = setInterval(() => {
+      if (!active.sawPong) {
+        socket.terminate();
+        return;
+      }
+      active.sawPong = false;
+      if (socket.readyState === WebSocket.OPEN) socket.ping();
+    }, HEARTBEAT_MS);
+    readyTimeout.unref();
+    heartbeat.unref();
+    socket.on("pong", () => {
+      active.sawPong = true;
+    });
+    socket.on("message", (data, binary) => {
+      if (this.active.get(daemon.id) !== active) return;
+      if (binary || !Buffer.isBuffer(data)) {
+        socket.close(4400, "invalid daemon message");
+        return;
+      }
+      this.receive(active, data.toString("utf8"));
+    });
+    socket.on("error", () => {
+      this.report(new Error("daemon socket error"), "daemon.socket.error", daemon.id, "network");
     });
     socket.on("close", () => {
-      active.agents.close();
-      if (this.active.get(daemon.id)?.generation === active.generation) {
-        this.active.delete(daemon.id);
-        this.rejectGeneration(daemon.id, active.generation);
-        const write = active.presenceReady.then(() =>
-          this.database.setDaemonPresence(daemon.id, "offline"),
-        );
-        this.presenceWrites.add(write);
-        void write.then(
-          () => this.presenceWrites.delete(write),
-          (error: unknown) => {
-            this.report(error, "daemon.presence.offline", daemon.id);
-          },
-        );
-      }
+      clearTimeout(readyTimeout);
+      clearInterval(heartbeat);
+      this.disconnect(active);
+      if (this.active.get(daemon.id) !== active) return;
+      this.active.delete(daemon.id);
+      void this.writePresence(daemon.id, "offline");
     });
-    if (sessionProtocol === "legacy") {
-      this.markReady(active);
-    } else {
-      socket.send(
-        JSON.stringify(
-          HubDaemonHelloSchema.parse({
-            type: "hello",
-            clientId: `hub:${daemon.id}`,
-            clientType: "hub",
-            // Hidden runs need idle updates before Hub can archive them and resume the conversation.
-            capabilities: {
-              all_providers: true,
-              selective_agent_timeline: true,
-              background_agents: true,
-            },
-            protocolVersion: 1,
-          }),
-        ),
-      );
-    }
   }
 
-  onConnected(handler: DaemonConnectedHandler): () => void {
+  onConnected(handler: DaemonHandler): () => void {
     this.connectedHandlers.add(handler);
     return () => this.connectedHandlers.delete(handler);
   }
 
-  onRevoked(handler: DaemonRevokedHandler): () => void {
+  onRevoked(handler: DaemonHandler): () => void {
     this.revokedHandlers.add(handler);
     return () => this.revokedHandlers.delete(handler);
   }
 
   connection(daemonId: string): DaemonConnection | undefined {
     const active = this.active.get(daemonId);
-    if (active === undefined || !isDispatchable(active)) return undefined;
+    if (!active || !this.isDispatchable(active)) return undefined;
+
     return {
-      agents: this.active.get(daemonId)!.agents,
-      getProviderSnapshot: (options) => this.getProviderSnapshot(daemonId, options),
-      refreshProviderSnapshot: (options) => this.refreshProviderSnapshot(daemonId, options),
-      listProjects: () => this.listProjects(daemonId),
-      validateAgentConfiguration: (agent, options) =>
-        this.validateAgentConfiguration(daemonId, agent, options),
+      agents: active.agents,
+      getProviderSnapshot: async ({ cwd }) =>
+        GetProvidersSnapshotResponseSchema.shape.payload.parse(
+          await this.request(active, { op: "catalog.providers", cwd }),
+        ),
+      refreshProviderSnapshot: async ({ cwd, providers }) => {
+        if (providers === undefined || providers.includes("codex")) {
+          await this.request(active, { op: "catalog.providers", cwd, refresh: true });
+        }
+      },
+      listProjects: async () =>
+        ProjectsSchema.parse(
+          await this.request(active, { op: "catalog.projects" }, this.projectListTimeoutMs),
+        ),
+      validateAgentConfiguration: async (agent, { cwd }) =>
+        AgentValidationSchema.parse(
+          await this.request(active, {
+            op: "catalog.validate",
+            cwd,
+            provider: agent.provider,
+            model: agent.model,
+            mode: agent.mode,
+            thinkingOptionId: agent.thinkingOptionId,
+            options: agent.options,
+          }),
+        ),
+      readTimeline: async (
+        executionId,
+        { after = 0, limit = DAEMON_TIMELINE_PAGE_SIZE, signal },
+      ) => {
+        const result = DaemonTimelinePageSchema.parse(
+          await this.request(
+            active,
+            {
+              op: "execution.timeline",
+              executionId,
+              after,
+              limit,
+            },
+            TIMELINE_RPC_TIMEOUT_MS,
+            signal,
+          ),
+        );
+        if (
+          result.events.length > limit ||
+          (result.status === "expired" && result.events.length > 0)
+        ) {
+          throw new DaemonAgentError("invalid_daemon_timeline");
+        }
+        let cursor = after;
+        for (const event of result.events) {
+          if (event.executionId !== executionId || event.cursor <= cursor) {
+            throw new DaemonAgentError("invalid_daemon_timeline");
+          }
+          cursor = event.cursor;
+        }
+        if (result.cursor !== cursor || (result.hasMore && result.events.length === 0)) {
+          throw new DaemonAgentError("invalid_daemon_timeline");
+        }
+        return result;
+      },
     };
   }
 
   dispatchableDaemonIds(): readonly string[] {
     return Array.from(this.active.values())
-      .filter(isDispatchable)
+      .filter((active) => this.isDispatchable(active))
       .map((active) => active.daemon.id);
-  }
-
-  private validateAgentConfiguration(
-    daemonId: string,
-    agent: import("../config/compiler.js").CompiledAgent,
-    options: { cwd: string },
-  ): Promise<{ valid: true } | { valid: false; issues: readonly AgentValidationIssue[] }> {
-    const active = this.active.get(daemonId);
-    if (!active?.ready) return Promise.reject(new Error("daemon_not_connected"));
-    if (!active.daemon.permissions.includes("hub.execute")) {
-      return Promise.reject(new Error("daemon_execution_not_allowed"));
-    }
-    const requestId = randomUUID();
-    const request = HubExecutionAgentValidateRequestSchema.parse({
-      type: "hub.execution.agent.validate.request",
-      requestId,
-      cwd: options.cwd,
-      provider: agent.provider,
-      model: agent.model,
-      modeId: agent.mode,
-      thinkingOptionId: agent.thinkingOptionId,
-      providerOptions: agent.options,
-    });
-    return new Promise((resolve, reject) => {
-      this.registerPending(daemonId, requestId, {
-        kind: "agent-validation",
-        generation: active.generation,
-        resolve,
-        reject,
-      });
-      active.socket.send(JSON.stringify({ type: "session", message: request }));
-    });
   }
 
   updatePermissions(daemon: DaemonRecord): void {
     const active = this.active.get(daemon.id);
-    if (active) active.daemon = daemon;
-  }
-
-  async revoke(daemon: DaemonRecord): Promise<void> {
-    try {
-      await Promise.all(Array.from(this.revokedHandlers, async (handler) => handler(daemon)));
-    } finally {
-      this.active.get(daemon.id)?.socket.close(4403, "revoked");
+    if (!active) return;
+    const hadExecution = active.daemon.permissions.includes("hub.execute");
+    active.daemon = daemon;
+    if (hadExecution && !daemon.permissions.includes("hub.execute")) {
+      this.disconnect(active);
+      active.socket.close(4403, "execution permission removed");
     }
   }
 
-  /** False once shutdown begins: a daemon admitted after that would outlive the database. */
+  async revoke(daemon: DaemonRecord): Promise<void> {
+    const active = this.active.get(daemon.id);
+    if (active !== undefined) {
+      this.active.delete(daemon.id);
+      this.disconnect(active);
+      active.socket.close(4403, "revoked");
+      void this.writePresence(daemon.id, "offline");
+    }
+    await Promise.all(Array.from(this.revokedHandlers, async (handler) => handler(daemon)));
+  }
+
   accepting(): boolean {
     return !this.stopping;
   }
 
   async stop(): Promise<void> {
     this.stopping = true;
-    const activeDaemons = Array.from(this.active.values());
-    const sockets = activeDaemons.map((active) => closeForShutdown(active.socket));
-    await Promise.all(sockets);
-    await Promise.all(this.presenceWrites);
-    for (const [daemonId, pending] of this.pendingByDaemon) {
-      for (const request of pending.values()) {
-        clearTimeout(request.timer);
-        request.reject(new Error("daemon disconnected"));
-      }
-      this.pendingByDaemon.delete(daemonId);
+    await Promise.all(Array.from(this.active.values(), ({ socket }) => closeForShutdown(socket)));
+    await Promise.all(this.presenceWrites.values());
+  }
+
+  private isDispatchable(active: ActiveSocket): boolean {
+    return (
+      !this.stopping &&
+      active.ready &&
+      active.socket.readyState === WebSocket.OPEN &&
+      this.active.get(active.daemon.id) === active &&
+      active.daemon.status === "active" &&
+      active.daemon.permissions.includes("hub.execute")
+    );
+  }
+
+  private request(
+    active: ActiveSocket,
+    operation: DaemonOperation,
+    timeoutMs = DEFAULT_RPC_TIMEOUT_MS,
+    signal?: AbortSignal,
+  ): Promise<unknown> {
+    if (!this.isDispatchable(active)) return Promise.reject(new DaemonResponseLostError());
+    if (active.requests.size >= DAEMON_MAX_PENDING_REQUESTS) {
+      return Promise.reject(new DaemonResponseLostError(BACKPRESSURE_RETRY_MS));
     }
-  }
 
-  private getProviderSnapshot(
-    daemonId: string,
-    options: { cwd?: string },
-  ): Promise<HubProviderSnapshot> {
-    const active = this.requireProviderSnapshotConnection(daemonId);
     const requestId = randomUUID();
-    const request = GetProvidersSnapshotRequestSchema.parse({
-      type: "get_providers_snapshot_request",
+    const request = DaemonRequestSchema.safeParse({
+      v: DAEMON_PROTOCOL_VERSION,
+      type: "request",
       requestId,
-      cwd: options.cwd,
+      operation,
     });
-    return new Promise((resolve, reject) => {
-      this.registerPending(daemonId, requestId, {
-        kind: "provider-snapshot",
-        generation: active.generation,
-        resolve,
-        reject,
+    if (!request.success) {
+      return Promise.reject(new DaemonAgentError("invalid_daemon_request"));
+    }
+    const payload = JSON.stringify(request.data);
+    const maxBytes =
+      operation.op === "execution.dispatch"
+        ? DAEMON_MAX_FRAME_BYTES - 1024
+        : DAEMON_MAX_FRAME_BYTES;
+    if (Buffer.byteLength(payload) > maxBytes) {
+      return Promise.reject(new DaemonAgentError("daemon_request_too_large"));
+    }
+    const abort = () => active.requests.get(requestId)?.reject(new DaemonResponseLostError());
+    const timeout = setTimeout(abort, timeoutMs);
+    timeout.unref();
+    return new Promise<unknown>((resolve, reject) => {
+      active.requests.set(requestId, { resolve, reject });
+      signal?.addEventListener("abort", abort, { once: true });
+      if (signal?.aborted) {
+        abort();
+        return;
+      }
+      if (active.socket.bufferedAmount + Buffer.byteLength(payload) > DAEMON_MAX_FRAME_BYTES) {
+        reject(new DaemonResponseLostError(BACKPRESSURE_RETRY_MS));
+        return;
+      }
+      active.socket.send(payload, (error) => {
+        if (error) abort();
       });
-      active.socket.send(JSON.stringify({ type: "session", message: request }));
+    }).finally(() => {
+      clearTimeout(timeout);
+      active.requests.delete(requestId);
+      signal?.removeEventListener("abort", abort);
     });
   }
 
-  private refreshProviderSnapshot(
-    daemonId: string,
-    options: { cwd?: string; providers?: string[] },
-  ): Promise<void> {
-    const active = this.requireProviderSnapshotConnection(daemonId);
-    const requestId = randomUUID();
-    const request = RefreshProvidersSnapshotRequestSchema.parse({
-      type: "refresh_providers_snapshot_request",
-      requestId,
-      cwd: options.cwd,
-      providers: options.providers,
-    });
-    return new Promise((resolve, reject) => {
-      this.registerPending(daemonId, requestId, {
-        kind: "provider-refresh",
-        generation: active.generation,
-        resolve,
-        reject,
-      });
-      active.socket.send(JSON.stringify({ type: "session", message: request }));
-    });
-  }
-
-  private listProjects(daemonId: string): Promise<readonly DaemonProject[]> {
-    const active = this.active.get(daemonId);
-    if (!active?.ready) return Promise.reject(new Error("daemon_not_connected"));
-    // A legacy session never said which requests it serves, and may not answer one it does not.
-    if (active.sessionProtocol === "legacy") return Promise.resolve([]);
-    const requestId = randomUUID();
-    const request = ProjectListRequestSchema.parse({ type: "project.list.request", requestId });
-    return new Promise((resolve, reject) => {
-      this.registerPending(
-        daemonId,
-        requestId,
-        {
-          kind: "project-list",
-          generation: active.generation,
-          resolve,
-          reject,
-        },
-        this.projectListTimeoutMs,
-      );
-      active.socket.send(JSON.stringify({ type: "session", message: request }));
-    });
-  }
-
-  private requireProviderSnapshotConnection(daemonId: string): ActiveSocket {
-    const active = this.active.get(daemonId);
-    if (!active?.ready) throw new Error("daemon_not_connected");
-    if (!active.providerSnapshotSupported) throw new Error("daemon_provider_snapshot_unsupported");
-    return active;
+  private disconnect(active: ActiveSocket): void {
+    active.agents.close();
+    for (const request of active.requests.values()) request.reject(new DaemonResponseLostError());
+    active.requests.clear();
   }
 
   private receive(active: ActiveSocket, raw: string): void {
-    if (this.active.get(active.daemon.id)?.generation !== active.generation) return;
     let value: unknown;
     try {
       value = JSON.parse(raw);
-    } catch (error) {
-      this.report(error, "daemon.websocket.message.parse", active.daemon.id, "validation");
-      active.socket.close(4400, "invalid daemon message");
+    } catch {
+      this.rejectMessage(active);
       return;
     }
-    if (active.agents.receive(value)) return;
-    const serverInfo = HubDaemonServerInfoEnvelopeSchema.safeParse(value);
-    if (serverInfo.success) {
-      this.acceptServerInfo(
-        active,
-        serverInfo.data.message.payload.permissions,
-        serverInfo.data.message.payload.features?.providersSnapshot === true,
-      );
+    const parsed = DaemonInboundSchema.safeParse(value);
+    if (!parsed.success) {
+      this.rejectMessage(active);
       return;
     }
-    const envelope = HubExecutionOutboundSchema.safeParse(value);
-    if (!envelope.success) return;
-    const message = envelope.data.message;
-    if (message.type === "rpc_error") return this.receiveRpcError(active, message.payload);
-    const validated = HubExecutionAgentValidateResponseSchema.safeParse(message);
-    if (validated.success) return this.receiveAgentValidation(active, validated.data);
-    const providerSnapshot = GetProvidersSnapshotResponseSchema.safeParse(message);
-    if (providerSnapshot.success)
-      return this.receiveProviderSnapshot(active, providerSnapshot.data);
-    const providerRefresh = RefreshProvidersSnapshotResponseSchema.safeParse(message);
-    if (providerRefresh.success) return this.receiveProviderRefresh(active, providerRefresh.data);
-    const projectList = ProjectListResponseSchema.safeParse(message);
-    if (projectList.success) return this.receiveProjectList(active, projectList.data);
-  }
-
-  private acceptServerInfo(
-    active: ActiveSocket,
-    permissions: readonly string[],
-    providerSnapshotSupported = false,
-  ): void {
-    if (!samePermissions(permissions, active.daemon.permissions)) {
-      active.socket.close(4403, "daemon session permissions do not match enrollment");
-      return;
-    }
-    active.providerSnapshotSupported = providerSnapshotSupported;
-    this.markReady(active);
-  }
-
-  private markReady(active: ActiveSocket): void {
-    if (active.ready) return;
-    active.ready = true;
-    const write = Promise.all([
-      this.database.touchDaemon(active.daemon.id),
-      this.database.setDaemonPresence(active.daemon.id, "connected"),
-    ]).then(
-      () => undefined,
-      (error: unknown) => this.report(error, "daemon.presence.connected", active.daemon.id),
-    );
-    active.presenceReady = write;
-    this.presenceWrites.add(write);
-    void write.then(() => {
-      this.presenceWrites.delete(write);
-      for (const handler of this.connectedHandlers) {
-        this.observeHandler(
-          () => handler(active.daemon),
-          "daemon.connected.handler",
-          active.daemon.id,
+    const message = parsed.data;
+    if (message.type === "ready") {
+      if (active.ready) return;
+      active.ready = true;
+      void this.writePresence(active.daemon.id, "connected").then(() => {
+        if (this.active.get(active.daemon.id) !== active) return undefined;
+        return Promise.allSettled(
+          Array.from(this.connectedHandlers, async (handler) => {
+            try {
+              await handler(active.daemon);
+            } catch (error) {
+              this.report(error, "daemon.connected.handler", active.daemon.id);
+            }
+          }),
         );
-      }
+      });
+      return;
+    }
+    if (!this.isDispatchable(active)) return;
+    if (message.type === "execution.status") {
+      active.agents.receiveRun(message.run);
+      return;
+    }
+    if (message.type === "execution.activity") {
+      active.agents.receiveActivity(message.executionId, message.sessionId);
+      return;
+    }
+    const request = active.requests.get(message.requestId);
+    if (!request) return;
+    if (message.result.ok) request.resolve(message.result.value);
+    else if (message.result.code === "request_limit_exceeded")
+      request.reject(new DaemonResponseLostError(BACKPRESSURE_RETRY_MS));
+    else request.reject(new DaemonAgentError(message.result.code));
+  }
+
+  private rejectMessage(active: ActiveSocket): void {
+    this.report(
+      new Error("invalid daemon message"),
+      "daemon.websocket.message.parse",
+      active.daemon.id,
+      "validation",
+    );
+    active.socket.close(4400, "invalid daemon message");
+  }
+
+  private writePresence(daemonId: string, status: "connected" | "offline"): Promise<void> {
+    const previous = this.presenceWrites.get(daemonId) ?? Promise.resolve();
+    const write = previous
+      .then(async () => {
+        if (status === "connected") await this.database.touchDaemon(daemonId);
+        return this.database.setDaemonPresence(daemonId, status);
+      })
+      .catch((error: unknown) => this.report(error, `daemon.presence.${status}`, daemonId));
+    this.presenceWrites.set(daemonId, write);
+    void write.then(() => {
+      if (this.presenceWrites.get(daemonId) === write) this.presenceWrites.delete(daemonId);
       return undefined;
     });
+    return write;
   }
 
-  private observeHandler(
-    handler: () => void | Promise<void>,
-    operation: string,
-    daemonId: string,
-    kind?: FailureKind,
-    executionId?: string,
-  ): void {
-    void Promise.resolve()
-      .then(handler)
-      .catch((error: unknown) => this.report(error, operation, daemonId, kind, executionId));
-  }
-
-  private report(
-    error: unknown,
-    operation: string,
-    daemonId: string,
-    kind?: FailureKind,
-    executionId?: string,
-  ): void {
+  private report(error: unknown, operation: string, daemonId: string, kind?: FailureKind): void {
     reportFailure(
       error,
-      {
-        operation,
-        component: "daemons",
-        daemonId,
-        ...(executionId === undefined ? {} : { executionId }),
-      },
+      { operation, component: "daemons", daemonId },
       { logger: this.failureLogger, ...(kind === undefined ? {} : { kind }) },
     );
   }
-
-  private receiveAgentValidation(
-    active: ActiveSocket,
-    response: z.infer<typeof HubExecutionAgentValidateResponseSchema>,
-  ): void {
-    const pending = this.takePending(active, response.payload.requestId, "agent-validation");
-    if (!pending) return;
-    if (response.payload.error !== null) {
-      pending.reject(new Error(response.payload.error));
-      return;
-    }
-    pending.resolve(
-      response.payload.valid ? { valid: true } : { valid: false, issues: response.payload.issues },
-    );
-  }
-
-  private receiveProviderSnapshot(
-    active: ActiveSocket,
-    response: z.infer<typeof GetProvidersSnapshotResponseSchema>,
-  ): void {
-    const pending = this.takePending(active, response.payload.requestId, "provider-snapshot");
-    if (!pending) return;
-    pending.resolve(response.payload);
-  }
-
-  private receiveProviderRefresh(
-    active: ActiveSocket,
-    response: z.infer<typeof RefreshProvidersSnapshotResponseSchema>,
-  ): void {
-    const pending = this.takePending(active, response.payload.requestId, "provider-refresh");
-    if (!pending) return;
-    if (!response.payload.acknowledged) {
-      pending.reject(new Error("daemon provider refresh was not acknowledged"));
-      return;
-    }
-    pending.resolve();
-  }
-
-  private receiveProjectList(
-    active: ActiveSocket,
-    response: z.infer<typeof ProjectListResponseSchema>,
-  ): void {
-    const pending = this.takePending(active, response.payload.requestId, "project-list");
-    if (!pending) return;
-    pending.resolve(
-      response.payload.projects.map((project) => ({
-        id: project.projectId,
-        name: project.projectCustomName ?? project.projectDisplayName,
-        rootPath: project.projectRootPath,
-      })),
-    );
-  }
-
-  private receiveRpcError(
-    active: ActiveSocket,
-    payload: { requestId: string; error: string; code?: string | undefined },
-  ): void {
-    const requests = this.pendingFor(active.daemon.id);
-    const pending = requests.get(payload.requestId);
-    if (pending?.generation !== active.generation) return;
-    clearTimeout(pending.timer);
-    requests.delete(payload.requestId);
-    if (
-      pending.kind === "project-list" &&
-      payload.code !== undefined &&
-      PROJECT_LIST_WITHHELD.has(payload.code)
-    ) {
-      pending.resolve([]);
-      return;
-    }
-    pending.reject(new Error(payload.error));
-  }
-
-  private registerPending(
-    daemonId: string,
-    requestId: string,
-    request: PendingRequestInput,
-    timeoutMs?: number,
-  ): void {
-    const requests = this.pendingFor(daemonId);
-    if (timeoutMs === undefined) {
-      requests.set(requestId, request);
-      return;
-    }
-    const timer = setTimeout(() => {
-      const current = requests.get(requestId);
-      if (current?.generation !== request.generation) return;
-      requests.delete(requestId);
-      current.reject(new Error("daemon_request_timeout"));
-    }, timeoutMs);
-    timer.unref?.();
-    requests.set(requestId, { ...request, timer });
-  }
-
-  private takePending<K extends PendingRequest["kind"]>(
-    active: ActiveSocket,
-    requestId: string,
-    kind: K,
-  ): Extract<PendingRequest, { kind: K }> | undefined {
-    const requests = this.pendingFor(active.daemon.id);
-    const pending = requests.get(requestId);
-    if (!pending || pending.kind !== kind || pending.generation !== active.generation) {
-      return undefined;
-    }
-    clearTimeout(pending.timer);
-    requests.delete(requestId);
-    // oxlint-disable-next-line typescript-eslint/no-unsafe-type-assertion -- narrowed by pending.kind === kind
-    return pending as Extract<PendingRequest, { kind: K }>;
-  }
-
-  private pendingFor(daemonId: string): Map<string, PendingRequest> {
-    const existing = this.pendingByDaemon.get(daemonId);
-    if (existing) return existing;
-    const pending = new Map<string, PendingRequest>();
-    this.pendingByDaemon.set(daemonId, pending);
-    return pending;
-  }
-
-  private rejectGeneration(daemonId: string, generation: number): void {
-    const pending = this.pendingFor(daemonId);
-    for (const [requestId, request] of pending) {
-      if (request.generation !== generation) continue;
-      clearTimeout(request.timer);
-      pending.delete(requestId);
-      request.reject(new Error("daemon disconnected"));
-    }
-  }
 }
 
-/** Closes with 1001, and drops the socket if the daemon does not answer the close frame in time. */
 async function closeForShutdown(socket: WebSocket): Promise<void> {
   if (socket.readyState === WebSocket.CLOSED) return;
-  const closed = new Promise<void>((resolve) => socket.once("close", () => resolve()));
   const unanswered = setTimeout(() => socket.terminate(), SHUTDOWN_CLOSE_TIMEOUT_MS);
-  socket.close(1001, "server shutdown");
-  await closed;
+  await new Promise<void>((resolve) => {
+    socket.once("close", resolve);
+    socket.close(1001, "server shutting down");
+  });
   clearTimeout(unanswered);
-}
-
-function isDispatchable(active: ActiveSocket): boolean {
-  return active.ready && active.daemon.permissions.includes("hub.execute");
-}
-
-function samePermissions(actual: readonly string[], expected: readonly string[]): boolean {
-  return (
-    actual.length === expected.length && expected.every((permission) => actual.includes(permission))
-  );
 }
 
 export function createDaemonUpgradeHandler(
   database: Pick<Database, "findDaemonById">,
   registry: ActiveDaemonRegistry,
 ) {
-  const server = new WebSocketServer({ noServer: true });
-  server.on("headers", (headers, request) => {
-    if (request.headers[DAEMON_SESSION_PROTOCOL_HEADER] === DAEMON_SESSION_PROTOCOL_VERSION) {
-      headers.push(`${DAEMON_SESSION_PROTOCOL_HEADER}: ${DAEMON_SESSION_PROTOCOL_VERSION}`);
-    }
-  });
+  const server = new WebSocketServer({ noServer: true, maxPayload: DAEMON_MAX_FRAME_BYTES });
+  const version = String(DAEMON_PROTOCOL_VERSION);
+  server.on("headers", (headers) => headers.push(`${DAEMON_PROTOCOL_HEADER}: ${version}`));
   return async function upgrade(
     request: IncomingMessage,
     socket: Duplex,
@@ -636,54 +432,28 @@ export function createDaemonUpgradeHandler(
       socket.destroy();
       return;
     }
-    const daemonId = request.headers["x-paseo-daemon-id"];
-    const credential = bearer(request.headers.authorization);
-    if (typeof daemonId !== "string" || !credential) return rejectUpgrade(socket, 401);
-    const daemon = await database.findDaemonById(daemonId);
+    const daemonId = z.uuid().safeParse(request.headers[DAEMON_ID_HEADER]);
+    const authorization = request.headers.authorization;
+    const credential = authorization?.startsWith("Bearer ") ? authorization.slice(7) : undefined;
+    if (!daemonId.success || !credential) return rejectUpgrade(socket, 401);
+    if (request.headers[DAEMON_PROTOCOL_HEADER] !== version) return rejectUpgrade(socket, 426);
+    const daemon = await database.findDaemonById(daemonId.data);
     if (
       !daemon ||
       daemon.status !== "active" ||
-      !matchesVerifier(credential, daemon.credentialVerifier)
+      !daemon.permissions.includes("hub.execute") ||
+      !matchesDaemonCredential(credential, daemon.credentialVerifier)
     )
       return rejectUpgrade(socket, 403);
-    // The lookup above can finish after shutdown has taken its snapshot of sockets to close.
     if (!registry.accepting()) return rejectUpgrade(socket, 503);
-    const sessionProtocol =
-      request.headers[DAEMON_SESSION_PROTOCOL_HEADER] === DAEMON_SESSION_PROTOCOL_VERSION
-        ? "session-v1"
-        : "legacy";
-    server.handleUpgrade(request, socket, head, (webSocket) =>
-      registry.accept(daemon, webSocket, sessionProtocol),
-    );
+    server.handleUpgrade(request, socket, head, (webSocket) => registry.accept(daemon, webSocket));
   };
 }
 
-function hash(value: string): string {
-  return createHash("sha256").update(value).digest("base64url");
-}
-function matchesVerifier(value: string, verifier: string): boolean {
-  const actual = Buffer.from(hash(value));
-  const expected = Buffer.from(verifier);
-  return actual.length === expected.length && timingSafeEqual(actual, expected);
-}
-function bearer(value: string | undefined): string | undefined {
-  return value?.startsWith("Bearer ") ? value.slice(7) : undefined;
-}
-function rejectUpgrade(socket: Duplex, status: 401 | 403 | 503): void {
-  socket.write(`HTTP/1.1 ${status} Rejected\r\nConnection: close\r\n\r\n`);
-  socket.destroy();
-}
-
-function readText(data: RawData): string {
-  if (Array.isArray(data)) return Buffer.concat(data).toString();
-  if (data instanceof ArrayBuffer) return Buffer.from(data).toString();
-  return data.toString();
+function rejectUpgrade(socket: Duplex, status: 401 | 403 | 426 | 503): void {
+  socket.end(`HTTP/1.1 ${status} Rejected\r\nConnection: close\r\n\r\n`);
 }
 
 export interface DaemonClock {
   nowDate(): Date;
 }
-
-const systemDaemonClock: DaemonClock = {
-  nowDate: () => new Date(),
-};

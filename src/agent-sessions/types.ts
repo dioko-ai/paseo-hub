@@ -18,7 +18,7 @@ export interface AgentSessionRecord {
   workspaceId: string | null;
   compatibility: string;
   creationOptions: DaemonCreateAgentOptions;
-  /** Absent until the first change. Null while a config request may have partially applied. */
+  /** Desired model for the next idle turn. Null while the host configuration is unconfirmed. */
   modelSettings?: AgentModelSettings | null;
   /** Absent while using the creation mode. Null while a mode change is unconfirmed. */
   appliedModeId?: string | null;

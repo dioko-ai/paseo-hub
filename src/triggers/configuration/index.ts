@@ -122,7 +122,7 @@ function withEventDefaults(trigger: CompiledTrigger, instructions: string): Comp
       ...trigger,
       steps: trigger.steps.map((step) => ({
         ...step,
-        prompt: [...step.prompt, { kind: "text", value: "${{ paseo.prompt }}" }],
+        prompt: [...step.prompt, { kind: "text", value: "${{ carniceria.prompt }}" }],
       })),
     };
   }

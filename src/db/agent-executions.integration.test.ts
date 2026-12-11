@@ -1671,7 +1671,7 @@ function restartWorkflowConfiguration(): CompiledHubConfig {
             },
             {
               id: "downstream",
-              if: "${{ paseo.inputs.repo == 'hub' }}",
+              if: "${{ carniceria.inputs.repo == 'hub' }}",
               environment: "work",
               max_runtime: "30s",
               idle_timeout: "5s",

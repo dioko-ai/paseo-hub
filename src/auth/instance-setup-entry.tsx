@@ -77,12 +77,12 @@ function Welcome({ onBegin }: { onBegin: () => void }) {
     <AuthLayout>
       <AuthCard
         titleId="welcome-heading"
-        title="Welcome to Paseo Hub"
-        description="Set up an account to start operating Paseo Hub"
+        title="Welcome to Carniceria"
+        description="Set up an account to start operating Carniceria"
       >
         <AuthActions>
           <Button type="button" size="lg" onClick={onBegin}>
-            Set up Paseo Hub
+            Set up Carniceria
           </Button>
         </AuthActions>
       </AuthCard>

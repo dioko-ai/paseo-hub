@@ -112,14 +112,24 @@ describe("GitHub registration", () => {
     await configuration.push(registration, "invalid-sha", "push-invalid");
     assert.equal((await database.findActiveProjectConfiguration(project.id))?.id, active?.id);
     assert.deepEqual(configuration.reads, [
-      { installationId: 42, repositoryId: 9001, commitSha: "valid-sha", path: ".paseo/hub.yml" },
       {
         installationId: 42,
         repositoryId: 9001,
         commitSha: "valid-sha",
-        path: ".paseo/workflows/noop.yml",
+        path: ".carniceria/hub.yml",
       },
-      { installationId: 42, repositoryId: 9001, commitSha: "invalid-sha", path: ".paseo/hub.yml" },
+      {
+        installationId: 42,
+        repositoryId: 9001,
+        commitSha: "valid-sha",
+        path: ".carniceria/workflows/noop.yml",
+      },
+      {
+        installationId: 42,
+        repositoryId: 9001,
+        commitSha: "invalid-sha",
+        path: ".carniceria/hub.yml",
+      },
     ]);
     assert.equal(
       (await database.projectConfigurationReadModel(project.id)).lastSyncAttempt?.outcome,
@@ -509,7 +519,7 @@ class RegistrationConfigurationFake implements GitHubConfigurationProvider {
         configurationBundleFixture(yaml).map(({ path }) => ({ path, kind: "file" as const })),
       );
     } catch {
-      return Promise.resolve([{ path: ".paseo/hub.yml", kind: "file" as const }]);
+      return Promise.resolve([{ path: ".carniceria/hub.yml", kind: "file" as const }]);
     }
   }
   readFileAtCommit(input: { repositoryId: number; commitSha: string; path: string }) {
@@ -522,7 +532,7 @@ class RegistrationConfigurationFake implements GitHubConfigurationProvider {
           ({ path }) => path === input.path,
         )?.content;
       } catch {
-        content = input.path === ".paseo/hub.yml" ? rawYaml : undefined;
+        content = input.path === ".carniceria/hub.yml" ? rawYaml : undefined;
       }
     }
     return Promise.resolve(content === undefined ? undefined : { kind: "file" as const, content });

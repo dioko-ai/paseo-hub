@@ -73,7 +73,7 @@ export const accountState = createServerFn({ method: "GET" })
   .validator(accountEntrySchema)
   .handler(async ({ data }): Promise<Result<z.infer<typeof accountStateSchema>>> => {
     const request = getRequest();
-    const url = new URL("/api/auth/paseo/state", request.url);
+    const url = new URL("/api/auth/carniceria/state", request.url);
     if (data.invitation !== undefined) url.searchParams.set("invitation", data.invitation);
     try {
       const response = await (
@@ -282,7 +282,7 @@ export const listApiKeys = createServerFn({ method: "GET" }).handler(
       cliCredentials: z.infer<typeof cliCredentialSummarySchema>[];
     }>
   > => {
-    const response = await sendAccountQuery("/api/auth/paseo/api-keys");
+    const response = await sendAccountQuery("/api/auth/carniceria/api-keys");
     if (response instanceof AccountRequestError)
       return accountTransportFailure(
         response,
@@ -315,7 +315,7 @@ export const listApiKeys = createServerFn({ method: "GET" }).handler(
 export const createApiKey = createServerFn({ method: "POST" })
   .validator(apiKeyCreateSchema)
   .handler(async ({ data }): Promise<Result<z.infer<typeof apiKeyCreateResultSchema>>> => {
-    const response = await sendAccountCommand("/api/auth/paseo/api-keys", data);
+    const response = await sendAccountCommand("/api/auth/carniceria/api-keys", data);
     if (response instanceof AccountRequestError)
       return accountTransportFailure(
         response,
@@ -342,7 +342,7 @@ export const createApiKey = createServerFn({ method: "POST" })
 export const revokeApiKey = createServerFn({ method: "POST" })
   .validator(apiKeyIdSchema)
   .handler(async ({ data }): Promise<Result<Record<string, never>>> => {
-    const response = await sendAccountCommand("/api/auth/paseo/revoke-api-key", data);
+    const response = await sendAccountCommand("/api/auth/carniceria/revoke-api-key", data);
     if (response instanceof AccountRequestError || !response.ok) {
       return response instanceof AccountRequestError
         ? accountTransportFailure(
@@ -362,7 +362,7 @@ export const revokeApiKey = createServerFn({ method: "POST" })
 export const revokeCliCredential = createServerFn({ method: "POST" })
   .validator(apiKeyIdSchema)
   .handler(async ({ data }): Promise<Result<Record<string, never>>> => {
-    const response = await sendAccountCommand("/api/auth/paseo/revoke-cli-credential", data);
+    const response = await sendAccountCommand("/api/auth/carniceria/revoke-cli-credential", data);
     if (response instanceof AccountRequestError || !response.ok) {
       return response instanceof AccountRequestError
         ? accountTransportFailure(
@@ -391,7 +391,7 @@ type CreateOrganizationCommandResult = Result<{
 export const createOrganization = createServerFn({ method: "POST" })
   .validator(createOrganizationSchema)
   .handler(async ({ data }): Promise<CreateOrganizationCommandResult> => {
-    const response = await sendAccountCommand("/api/auth/paseo/create-organization", data);
+    const response = await sendAccountCommand("/api/auth/carniceria/create-organization", data);
     if (response instanceof AccountRequestError) {
       return accountTransportFailure(
         response,
@@ -420,7 +420,7 @@ export const createOrganization = createServerFn({ method: "POST" })
 export const selectOrganization = createServerFn({ method: "POST" })
   .validator(selectOrganizationSchema)
   .handler(async ({ data }): Promise<AccountCommandResult> => {
-    const response = await sendAccountCommand("/api/auth/paseo/select-organization", data);
+    const response = await sendAccountCommand("/api/auth/carniceria/select-organization", data);
     if (response instanceof AccountRequestError) {
       return accountTransportFailure(
         response,
@@ -442,7 +442,7 @@ export const selectOrganization = createServerFn({ method: "POST" })
 export const createInvitation = createServerFn({ method: "POST" })
   .validator(createInvitationSchema)
   .handler(async ({ data }): Promise<AccountCommandResult> => {
-    const response = await sendAccountCommand("/api/auth/paseo/create-invitation", data);
+    const response = await sendAccountCommand("/api/auth/carniceria/create-invitation", data);
     if (response instanceof AccountRequestError) {
       return accountTransportFailure(
         response,
@@ -487,7 +487,7 @@ function invitationDenialMessage(denial: EntitlementDenialPayload): string {
 export const cancelInvitation = createServerFn({ method: "POST" })
   .validator(invitationIdSchema)
   .handler(async ({ data }): Promise<AccountCommandResult> => {
-    const response = await sendAccountCommand("/api/auth/paseo/cancel-invitation", data);
+    const response = await sendAccountCommand("/api/auth/carniceria/cancel-invitation", data);
     if (response instanceof AccountRequestError) {
       return accountTransportFailure(
         response,
@@ -511,7 +511,7 @@ export const cancelInvitation = createServerFn({ method: "POST" })
 export const acceptInvitation = createServerFn({ method: "POST" })
   .validator(invitationIdSchema)
   .handler(async ({ data }): Promise<AccountCommandResult> => {
-    const response = await sendAccountCommand("/api/auth/paseo/accept-invitation", data);
+    const response = await sendAccountCommand("/api/auth/carniceria/accept-invitation", data);
     if (response instanceof AccountRequestError)
       return accountTransportFailure(
         response,
@@ -532,7 +532,7 @@ export const acceptInvitation = createServerFn({ method: "POST" })
 export const changeMemberRole = createServerFn({ method: "POST" })
   .validator(changeRoleSchema)
   .handler(async ({ data }): Promise<AccountCommandResult> => {
-    const response = await sendAccountCommand("/api/auth/paseo/change-member-role", data);
+    const response = await sendAccountCommand("/api/auth/carniceria/change-member-role", data);
     if (response instanceof AccountRequestError)
       return accountTransportFailure(
         response,
@@ -555,7 +555,7 @@ export const changeMemberRole = createServerFn({ method: "POST" })
 export const removeMember = createServerFn({ method: "POST" })
   .validator(memberIdSchema)
   .handler(async ({ data }): Promise<AccountCommandResult> => {
-    const response = await sendAccountCommand("/api/auth/paseo/remove-member", data);
+    const response = await sendAccountCommand("/api/auth/carniceria/remove-member", data);
     if (response instanceof AccountRequestError)
       return accountTransportFailure(
         response,

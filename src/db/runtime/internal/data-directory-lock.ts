@@ -4,7 +4,7 @@ import { errorForLog } from "../../../logger.js";
 
 const LOCK_FILE_NAME = ".paseo-hub.lock";
 const IN_USE =
-  "Embedded database directory is already in use by another Paseo Hub process. Embedded mode supports one process per data directory.";
+  "Embedded database directory is already in use by another Carniceria process. Embedded mode supports one process per data directory.";
 
 export interface DataDirectoryLock {
   release(): Promise<void>;

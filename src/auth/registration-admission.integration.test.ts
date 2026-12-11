@@ -283,10 +283,10 @@ async function rawSignUp(auth: AuthServer, email: string, invitation?: string): 
  * Hub reads the claims from it as it would from Google.
  */
 const CONFIGURED = readSocialSignIn({
-  PASEO_AUTH_GOOGLE_CLIENT_ID: "google-client",
-  PASEO_AUTH_GOOGLE_CLIENT_SECRET: "google-secret",
-  PASEO_AUTH_GITHUB_CLIENT_ID: "github-client",
-  PASEO_AUTH_GITHUB_CLIENT_SECRET: "github-secret",
+  CARNICERIA_AUTH_GOOGLE_CLIENT_ID: "google-client",
+  CARNICERIA_AUTH_GOOGLE_CLIENT_SECRET: "google-secret",
+  CARNICERIA_AUTH_GITHUB_CLIENT_ID: "github-client",
+  CARNICERIA_AUTH_GITHUB_CLIENT_SECRET: "github-secret",
 });
 const SOCIAL_SIGN_IN: SocialSignIn = {
   google: { ...CONFIGURED.google!, verifyIdToken: () => Promise.resolve(true) },

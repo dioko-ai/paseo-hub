@@ -41,20 +41,20 @@ inputs:
     choices: [codex-safe, claude]
 steps:
   - id: work
-    environment: \${{ paseo.inputs.repo }}
+    environment: \${{ carniceria.inputs.repo }}
     max_runtime: 30m
     idle_timeout: 5m
-    agent: \${{ paseo.inputs.agent }}
+    agent: \${{ carniceria.inputs.agent }}
     prompt:
       - include: partials/shared.md
-      - text: "Request: \${{ paseo.prompt }}"
+      - text: "Request: \${{ carniceria.prompt }}"
 `;
 
 function canonicalFiles() {
   return [
-    { path: ".paseo/workflows/route.yml", content: workflow },
-    { path: ".paseo/workflows/partials/shared.md", content: "Keep context exact." },
-    { path: ".paseo/hub.yml", content: hub },
+    { path: ".carniceria/workflows/route.yml", content: workflow },
+    { path: ".carniceria/workflows/partials/shared.md", content: "Keep context exact." },
+    { path: ".carniceria/hub.yml", content: hub },
   ];
 }
 
@@ -69,7 +69,7 @@ function filesWithWorkflow(content: string) {
 
 function filesWithHub(content: string) {
   const files = canonicalFiles();
-  const index = files.findIndex(({ path }) => path === ".paseo/hub.yml");
+  const index = files.findIndex(({ path }) => path === ".carniceria/hub.yml");
   const current = files[index];
   if (current === undefined) throw new Error("canonical Hub fixture is missing");
   files[index] = { path: current.path, content };
@@ -86,7 +86,8 @@ describe("Hub configuration bundle", () => {
   it("directs webhook events to self-contained trigger deployment", () => {
     assert.throws(
       () => compileHubBundle(filesWithWorkflow(workflow.replace("manual.run", "webhook.received"))),
-      (error) => hasBundleIssue(error, ".paseo/workflows/route.yml.on", /\.paseo\/triggers/u),
+      (error) =>
+        hasBundleIssue(error, ".carniceria/workflows/route.yml.on", /\.carniceria\/triggers/u),
     );
   });
 
@@ -105,7 +106,7 @@ describe("Hub configuration bundle", () => {
         (error) =>
           hasBundleIssue(
             error,
-            ".paseo/hub.yml.name",
+            ".carniceria/hub.yml.name",
             /lowercase letters, numbers, and single hyphens|too big/iu,
           ),
       );
@@ -121,11 +122,11 @@ describe("Hub configuration bundle", () => {
       bundle.configuration.environments.map(({ name }) => name),
       ["hub", "paseo"],
     );
-    assert.equal(trigger.sourceFile, ".paseo/workflows/route.yml");
-    assert.equal(step.environment, "${{ paseo.inputs.repo }}");
+    assert.equal(trigger.sourceFile, ".carniceria/workflows/route.yml");
+    assert.equal(step.environment, "${{ carniceria.inputs.repo }}");
     assert.ok("selector" in step.agent);
     if (!("selector" in step.agent)) return;
-    assert.equal(step.agent.selector, "${{ paseo.inputs.agent }}");
+    assert.equal(step.agent.selector, "${{ carniceria.inputs.agent }}");
     assert.deepEqual(Object.keys(step.agent.choices), ["claude", "codex-safe"]);
     assert.deepEqual(step.agent.choices["codex-safe"]?.options, {
       sandbox_workspace_write: {
@@ -135,7 +136,7 @@ describe("Hub configuration bundle", () => {
     });
     assert.deepEqual(step.prompt[0], {
       kind: "partial",
-      path: ".paseo/workflows/partials/shared.md",
+      path: ".carniceria/workflows/partials/shared.md",
       content: "Keep context exact.",
       contentHash: "4d64ca5298d18aaf016856e6579d80ec097e276c0acf1fa061689b0643844b8d",
     });
@@ -160,8 +161,8 @@ describe("Hub configuration bundle", () => {
       )
       .concat(["  reviewer:", "    provider: opencode", ""].join("\n"));
     const files = [
-      ...canonicalFiles().filter(({ path }) => path !== ".paseo/hub.yml"),
-      { path: ".paseo/hub.yml", content: unreachable },
+      ...canonicalFiles().filter(({ path }) => path !== ".carniceria/hub.yml"),
+      { path: ".carniceria/hub.yml", content: unreachable },
     ];
     const bundle = compileHubBundle(files);
 
@@ -181,24 +182,24 @@ describe("Hub configuration bundle", () => {
 
   it("rejects monolithic triggers with a direct migration error", () => {
     assert.throws(
-      () => compileHubBundle([{ path: ".paseo/hub.yml", content: `${hub}\ntriggers: []\n` }]),
+      () => compileHubBundle([{ path: ".carniceria/hub.yml", content: `${hub}\ntriggers: []\n` }]),
       (error) =>
         hasBundleIssue(
           error,
-          ".paseo/hub.yml.triggers",
-          /move each trigger to \.paseo\/workflows\/<workflow>\.yml/iu,
+          ".carniceria/hub.yml.triggers",
+          /move each trigger to \.carniceria\/workflows\/<workflow>\.yml/iu,
         ),
     );
   });
 
   it("rejects a resource document without a direct workflow document", () => {
     assert.throws(
-      () => compileHubBundle([{ path: ".paseo/hub.yml", content: hub }]),
+      () => compileHubBundle([{ path: ".carniceria/hub.yml", content: hub }]),
       (error) =>
         hasBundleIssue(
           error,
-          ".paseo/workflows",
-          /at least one direct \.paseo\/workflows\/<workflow>\.yml/iu,
+          ".carniceria/workflows",
+          /at least one direct \.carniceria\/workflows\/<workflow>\.yml/iu,
         ),
     );
   });
@@ -215,8 +216,8 @@ describe("Hub configuration bundle", () => {
       },
       {
         source: workflow.replace(
-          "agent: ${{ paseo.inputs.agent }}",
-          "agent:\n      provider: ${{ paseo.inputs.agent }}",
+          "agent: ${{ carniceria.inputs.agent }}",
+          "agent:\n      provider: ${{ carniceria.inputs.agent }}",
         ),
         expected: /dynamic inline agent configurations are not allowed/iu,
       },
@@ -231,10 +232,10 @@ describe("Hub configuration bundle", () => {
     const second = workflow.replace("route-request", "another-request");
     const left = compileHubBundle([
       ...canonicalFiles(),
-      { path: ".paseo/workflows/a.yml", content: second },
+      { path: ".carniceria/workflows/a.yml", content: second },
     ]);
     const right = compileHubBundle([
-      { path: ".paseo/workflows/a.yml", content: second },
+      { path: ".carniceria/workflows/a.yml", content: second },
       ...canonicalFiles().toReversed(),
     ]);
 
@@ -254,13 +255,13 @@ describe("Hub configuration bundle", () => {
       () =>
         compileHubBundle([
           ...canonicalFiles(),
-          { path: ".paseo/workflows/duplicate.yml", content: workflow },
+          { path: ".carniceria/workflows/duplicate.yml", content: workflow },
         ]),
       (error) =>
         hasBundleIssue(
           error,
-          ".paseo/workflows/route.yml.name",
-          /\.paseo\/workflows\/duplicate\.yml/u,
+          ".carniceria/workflows/route.yml.name",
+          /\.carniceria\/workflows\/duplicate\.yml/u,
         ),
     );
   });
@@ -270,7 +271,11 @@ describe("Hub configuration bundle", () => {
     assert.throws(
       () => compileHubBundle(filesWithWorkflow(malformedWorkflow)),
       (error) =>
-        hasBundleIssue(error, ".paseo/workflows/route.yml.name", /expected.*string|required/iu),
+        hasBundleIssue(
+          error,
+          ".carniceria/workflows/route.yml.name",
+          /expected.*string|required/iu,
+        ),
     );
 
     const malformedEnvironment = hub.replace("    cwd: /workspace/paseo\n", "");
@@ -279,7 +284,7 @@ describe("Hub configuration bundle", () => {
       (error) =>
         hasBundleIssue(
           error,
-          ".paseo/hub.yml.environments.paseo.cwd",
+          ".carniceria/hub.yml.environments.paseo.cwd",
           /expected.*string|required/iu,
         ),
     );
@@ -287,15 +292,15 @@ describe("Hub configuration bundle", () => {
 
   it("attributes malformed expressions to their conceptual authored workflow field", () => {
     const malformedExpression = workflow.replace(
-      "    agent: ${{ paseo.inputs.agent }}",
-      "    agent: ${{ paseo.inputs.agent + }}",
+      "    agent: ${{ carniceria.inputs.agent }}",
+      "    agent: ${{ carniceria.inputs.agent + }}",
     );
     assert.throws(
       () => compileHubBundle(filesWithWorkflow(malformedExpression)),
       (error) =>
         hasBundleIssue(
           error,
-          ".paseo/workflows/route.yml.steps.work.agent",
+          ".carniceria/workflows/route.yml.steps.work.agent",
           /expression|unexpected|expected/iu,
         ),
     );
@@ -311,7 +316,7 @@ describe("Hub configuration bundle", () => {
       (error) =>
         hasBundleIssue(
           error,
-          ".paseo/hub.yml.environments.paseo.worktree.newBranch",
+          ".carniceria/hub.yml.environments.paseo.worktree.newBranch",
           /unsupported path paseo\.event\.github\.delivery_id/iu,
         ),
     );
@@ -323,19 +328,20 @@ describe("Hub configuration bundle", () => {
         compileHubBundle([
           ...canonicalFiles(),
           {
-            path: ".paseo/workflows/partials/orphan.md",
+            path: ".carniceria/workflows/partials/orphan.md",
             content: "Never silently injected.",
           },
         ]),
-      (error) => hasBundleIssue(error, ".paseo/workflows/partials/orphan.md", /not referenced/iu),
+      (error) =>
+        hasBundleIssue(error, ".carniceria/workflows/partials/orphan.md", /not referenced/iu),
     );
   });
 
   it.each([
-    [".paseo/hub.toml", "TOML is not accepted"],
-    [".paseo/workflows/nested/run.yml", "direct child"],
-    [".paseo/workflows/run.yaml", "must use the .yml extension"],
-    [".paseo/workflows/partials/safety.txt", "must use the .md extension"],
+    [".carniceria/hub.toml", "TOML is not accepted"],
+    [".carniceria/workflows/nested/run.yml", "direct child"],
+    [".carniceria/workflows/run.yaml", "must use the .yml extension"],
+    [".carniceria/workflows/partials/safety.txt", "must use the .md extension"],
     ["../hub.yml", "unsafe bundle path"],
   ])("rejects non-canonical bundle path %s", (path, message) => {
     assert.throws(

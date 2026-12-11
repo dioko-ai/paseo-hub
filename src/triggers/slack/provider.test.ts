@@ -433,7 +433,7 @@ describe("Slack Phase 1 trigger provider", () => {
         teamId: "T1",
         channelId: "C1",
         threadTs: "1700000000.000001",
-        content: "Paseo agent failed: boom",
+        content: "Agent failed: boom",
       },
     ]);
   });
@@ -469,7 +469,7 @@ describe("Slack Phase 1 trigger provider", () => {
       "boom",
       state ?? null,
     );
-    assert.equal(client.messages[0]?.content, "Paseo agent failed: boom");
+    assert.equal(client.messages[0]?.content, "Agent failed: boom");
     assert.deepEqual(
       client.statuses.map(({ processing }) => processing),
       [true, false, false, false],
@@ -1144,7 +1144,7 @@ function inputConfiguration() {
           {
             ...trigger.steps[0]!,
             agent: { provider: "codex", mode: "full-access" },
-            prompt: [{ text: "Request: ${{ paseo.prompt }}" }],
+            prompt: [{ text: "Request: ${{ carniceria.prompt }}" }],
           },
         ],
       },

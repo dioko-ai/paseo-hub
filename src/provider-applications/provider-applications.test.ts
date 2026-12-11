@@ -694,7 +694,7 @@ function request(method = "GET", origin = "https://hub.test") {
     headers: {
       cookie: "session=operator",
       origin,
-      "x-paseo-trusted-request-origin": origin,
+      "x-carniceria-trusted-request-origin": origin,
     },
   });
 }
@@ -768,7 +768,7 @@ function createFixture(
         ),
     },
     callbackOrigin: (incoming) =>
-      Promise.resolve(incoming.headers.get("x-paseo-trusted-request-origin")!),
+      Promise.resolve(incoming.headers.get("x-carniceria-trusted-request-origin")!),
     beginCandidateConnection: (incoming, _organizationId, returnRoute, begin) => {
       returnRoutes.push(returnRoute);
       return begin(incoming);

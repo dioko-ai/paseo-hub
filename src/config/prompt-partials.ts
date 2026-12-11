@@ -1,3 +1,4 @@
+import { canonicalBundlePath } from "./bundle-contract.js";
 import { createHash } from "node:crypto";
 import {
   MAX_PROMPT_PARTIAL_BUNDLE_BYTES,
@@ -73,7 +74,8 @@ export function validatePromptPartialPath(value: string): string {
   return repositoryPath;
 }
 
-export function validateResolvedPromptPartialPath(value: string): string {
+export function validateResolvedPromptPartialPath(path: string): string {
+  const value = canonicalBundlePath(path);
   const prefix = `${PROMPT_PARTIAL_ROOT}/`;
   if (!value.startsWith(prefix)) {
     throw new PromptPartialResolutionError(`resolved path is outside ${prefix}`);

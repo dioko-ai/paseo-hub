@@ -53,7 +53,7 @@ export const FIXTURE_BILLING_PRODUCTS: readonly FixtureBillingProduct[] = [
   },
   {
     id: "prod_fixture_hosted",
-    name: "Paseo Hub",
+    name: "Carniceria",
     active: true,
     metadata: {
       paseo_plan: "true",

@@ -50,7 +50,7 @@ it("authorizes, deduplicates, meters and queues durable webhook work across rede
   expect(await database.webhooks.rotate("webhook-org", trigger.id, "create")).toBeUndefined();
   expect(await storedHash()).toBe(sha256(first.secret));
 
-  const payload = '{"alert":"disk full","note":"${{ paseo.prompt }}"}';
+  const payload = '{"alert":"disk full","note":"${{ carniceria.prompt }}"}';
   const post = (
     token?: string,
     body = payload,

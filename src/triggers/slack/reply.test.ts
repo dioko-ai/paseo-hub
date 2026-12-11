@@ -19,7 +19,7 @@ describe("Slack reply output", () => {
       agentExecutionId: "execution-1",
       toolType: "slack.reply",
       args: { content: "Done" },
-      openInPaseoUrl: "https://hub.example/open/executions/execution-1",
+      executionUrl: "https://hub.example/open/executions/execution-1",
       outputContext: {
         organizationId: "org-1",
         teamId: "T1",
@@ -44,7 +44,7 @@ describe("Slack reply output", () => {
         agentExecutionId: "execution-1",
         toolType: "slack.reply",
         args: { content },
-        openInPaseoUrl: url,
+        executionUrl: url,
         outputContext: {
           provider: "slack",
           organizationId: "org-1",
@@ -93,7 +93,7 @@ describe("Slack reply output", () => {
       agentExecutionId: "execution",
       toolType: "slack.reply",
       args: { content },
-      openInPaseoUrl: "https://hub.example/open/executions/00000000-0000-4000-8000-000000000001",
+      executionUrl: "https://hub.example/open/executions/00000000-0000-4000-8000-000000000001",
       outputContext: { organizationId: "org-1", teamId: "T1", channelId: "C1", threadTs: "1.1" },
     });
     assert.equal(client.messages[0]?.content, content);

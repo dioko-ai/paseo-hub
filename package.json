@@ -1,15 +1,15 @@
 {
-  "name": "@getpaseo/hub",
+  "name": "@dioko-ai/carniceria",
   "version": "0.12.0",
-  "description": "Self-hosted automation for Paseo daemons",
-  "homepage": "https://paseo.sh/docs/hub",
+  "description": "Self-hosted workflow automation with a first-party Codex daemon",
   "license": "Apache-2.0",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/getpaseo/hub.git"
+    "url": "git+https://github.com/dioko-ai/carniceria.git"
   },
   "bin": {
-    "paseo-hub": "bin/paseo-hub.js"
+    "carniceria": "bin/carniceria.js",
+    "carniceria-daemon": "bin/carniceria-daemon.js"
   },
   "files": [
     "bin",
@@ -34,10 +34,10 @@
     "typecheck:e2e": "tsgo --noEmit -p tsconfig.e2e.json",
     "start": "node dist/index.js",
     "test": "npm run test:scripts && vitest run",
-    "test:scripts": "node --test scripts/release-metadata.node-test.mjs scripts/paseo-workspace.node-test.mjs",
+    "test:scripts": "node --test scripts/release-metadata.node-test.mjs",
     "test:release": "node --test scripts/release-metadata.node-test.mjs",
-    "test:e2e:hub:source": "RUN_HUB_E2E=1 vitest run src/e2e/hub-foundation.e2e.test.ts src/e2e/hub-attachments.e2e.test.ts --bail=1",
-    "test:e2e:hub:real-agent": "RUN_HUB_REAL_AGENT_E2E=1 vitest run src/e2e/hub-real-agent.e2e.test.ts --bail=1",
+    "test:e2e:host": "npm run build && playwright test e2e/host-timeline.spec.ts",
+    "test:e2e:host:real": "CARNICERIA_E2E_REAL_CODEX=1 npm run test:e2e:host",
     "test:e2e:browser": "npm run build && playwright test",
     "format": "oxfmt .",
     "format:files": "oxfmt",
@@ -63,7 +63,6 @@
     "@discordjs/ws": "1.2.3",
     "@electric-sql/pglite": "^0.5.4",
     "@fontsource-variable/inter": "^5.3.0",
-    "@getpaseo/protocol": "^0.9.1",
     "@js-temporal/polyfill": "^0.5.1",
     "@lezer/highlight": "^1.2.3",
     "@modelcontextprotocol/server": "2.4.0",
@@ -128,5 +127,8 @@
   },
   "overrides": {
     "@types/chai": "5.0.1"
+  },
+  "engines": {
+    "node": ">=22.13.0"
   }
 }

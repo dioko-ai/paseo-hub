@@ -12,7 +12,7 @@ describe("Hub data directory", () => {
         homeDirectory: resolve("fixtures", "home"),
         workingDirectory: resolve("fixtures", "work"),
       }),
-      join(dataHome, "paseo-hub"),
+      join(dataHome, "carniceria"),
     );
   });
 
@@ -25,18 +25,18 @@ describe("Hub data directory", () => {
           homeDirectory,
           workingDirectory: resolve("fixtures", "work"),
         }),
-        join(homeDirectory, ".local", "share", "paseo-hub"),
+        join(homeDirectory, ".local", "share", "carniceria"),
       );
     }
   });
 
-  it("keeps every defined PASEO_HUB_DATA_DIR as an explicit override", () => {
+  it("keeps every defined CARNICERIA_DATA_DIR as an explicit override", () => {
     const explicitDirectory = resolve("fixtures", "explicit-data");
     const workingDirectory = resolve("fixtures", "work");
     assert.equal(
       resolveHubDataDirectory({
         environment: {
-          PASEO_HUB_DATA_DIR: explicitDirectory,
+          CARNICERIA_DATA_DIR: explicitDirectory,
           XDG_DATA_HOME: resolve("fixtures", "xdg-data"),
         },
         homeDirectory: resolve("fixtures", "home"),
@@ -47,18 +47,18 @@ describe("Hub data directory", () => {
     assert.equal(
       resolveHubDataDirectory({
         environment: {
-          PASEO_HUB_DATA_DIR: "var/paseo-hub",
+          CARNICERIA_DATA_DIR: "var/carniceria",
           XDG_DATA_HOME: resolve("fixtures", "xdg-data"),
         },
         homeDirectory: resolve("fixtures", "home"),
         workingDirectory,
       }),
-      join(workingDirectory, "var", "paseo-hub"),
+      join(workingDirectory, "var", "carniceria"),
     );
     assert.equal(
       resolveHubDataDirectory({
         environment: {
-          PASEO_HUB_DATA_DIR: "",
+          CARNICERIA_DATA_DIR: "",
           XDG_DATA_HOME: resolve("fixtures", "xdg-data"),
         },
         homeDirectory: resolve("fixtures", "home"),

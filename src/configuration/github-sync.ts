@@ -1,3 +1,4 @@
+import { canonicalBundlePath } from "../config/bundle-contract.js";
 import {
   compileHubBundle,
   HUB_RESOURCE_PATH,
@@ -56,12 +57,15 @@ export async function synchronizeGitHubProjectConfiguration(input: {
 }): Promise<GitHubConfigurationSyncResult> {
   let listed: readonly { path: string; kind: PromptPartialReadResult["kind"] }[];
   try {
-    listed = await input.client.listFilesAtCommit({
+    const commit = {
       installationId: input.installationId,
       repositoryId: input.repositoryId,
       commitSha: input.commitSha,
-      prefix: ".paseo",
-    });
+    };
+    listed = await input.client.listFilesAtCommit({ ...commit, prefix: ".carniceria" });
+    if (!listed.some(({ path }) => path === HUB_RESOURCE_PATH)) {
+      listed = await input.client.listFilesAtCommit({ ...commit, prefix: ".paseo" });
+    }
   } catch (error) {
     reportConfigurationSyncFailure(error, "bundle-list", input.projectId);
     await recordAttempt(input, "fetch_failed", {
@@ -70,7 +74,7 @@ export async function synchronizeGitHubProjectConfiguration(input: {
     });
     return { outcome: "fetch_failed" };
   }
-  if (!listed.some(({ path }) => path === HUB_RESOURCE_PATH)) {
+  if (!listed.some(({ path }) => canonicalBundlePath(path) === HUB_RESOURCE_PATH)) {
     await recordAttempt(input, "fetch_failed", { reason: "hub_resource_not_found_at_commit" });
     return { outcome: "fetch_failed" };
   }
@@ -101,7 +105,7 @@ export async function synchronizeGitHubProjectConfiguration(input: {
       if (read === undefined || read.kind !== "file") {
         throw new Error(`file changed or disappeared at exact commit: ${entry.path}`);
       }
-      files.push({ path: entry.path, content: read.content });
+      files.push({ path: canonicalBundlePath(entry.path), content: read.content });
     }
   } catch (error) {
     reportConfigurationSyncFailure(error, "bundle-read", input.projectId);

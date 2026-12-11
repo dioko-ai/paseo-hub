@@ -315,7 +315,7 @@ describe("database migration application", () => {
     assert.deepEqual(after, before);
     assert.deepEqual(await historicalShape(fixture.url), {
       authTables: 7,
-      drizzleMigrations: 57,
+      drizzleMigrations: 58,
       legacyArtifacts: null,
       legacyOperatorPrincipals: null,
       bootstrapOrganizationId: fixture.organizationId,
@@ -856,7 +856,12 @@ describe("database migration application", () => {
       const switched = await store.switchToManual("project-user");
       const persisted = await database.findActiveProjectConfiguration(project.id);
 
-      const expectedFiles = files.toSorted((a, b) => a.path.localeCompare(b.path));
+      const expectedFiles = files
+        .map((file) => ({
+          content: file.content,
+          path: file.path.replace(/^\.paseo\//u, ".carniceria/"),
+        }))
+        .sort((a, b) => a.path.localeCompare(b.path));
       assert.deepEqual(revisionBundleFiles(switched.revision), expectedFiles);
       assert.deepEqual(
         persisted === undefined ? undefined : revisionBundleFiles(persisted),

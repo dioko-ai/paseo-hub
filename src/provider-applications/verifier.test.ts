@@ -52,7 +52,7 @@ describe("provider application verification", () => {
         requests.push(requestUrl(input));
         assert.match(new Headers(init?.headers).get("authorization") ?? "", /^Bearer /u);
         return Promise.resolve(
-          Response.json({ id: 42, name: "Paseo Hub", owner: { login: "acme" } }),
+          Response.json({ id: 42, name: "Carniceria", owner: { login: "acme" } }),
         );
       },
     });
@@ -67,7 +67,7 @@ describe("provider application verification", () => {
         privateKey: privateKey.export({ type: "pkcs8", format: "pem" }).toString(),
         webhookSecret: "webhook",
       }),
-      { provider: "github", id: "42", name: "Paseo Hub", ownerLogin: "acme" },
+      { provider: "github", id: "42", name: "Carniceria", ownerLogin: "acme" },
     );
     assert.deepEqual(requests, ["https://api.github.com/app"]);
   });

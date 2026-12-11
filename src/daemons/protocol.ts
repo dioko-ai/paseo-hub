@@ -1,44 +1,60 @@
-import type { WorktreeTarget } from "../config/index.js";
-import type { CompiledAgent, JsonValue } from "../config/compiler.js";
+import { z } from "zod";
+import type { DaemonTimelinePage } from "./timeline-contract.js";
+export type { DaemonTimelineEntry, DaemonTimelinePage } from "./timeline-contract.js";
+import { WorktreeTargetSchema } from "../config/compiler.js";
+import type { CompiledAgent } from "../config/compiler.js";
 import type {
   HubExecutionAgentSnapshot,
   HubExecutionAgentStreamEvent,
   HubProviderSnapshot,
 } from "../hub/protocol.js";
 
-export interface DaemonCreateAgentOptions {
-  provider: string;
-  /** Explicit agent title, shown beside the workspace title in Paseo. */
-  title?: string;
-  /** Title for the workspace the daemon creates for the agent, set once the agent exists. */
-  workspaceTitle?: string;
-  background?: boolean;
-  mode?: string;
-  model?: string;
-  thinkingOptionId?: string;
-  providerOptions?: Readonly<Record<string, JsonValue>>;
-  toolPolicy?: ToolPolicy;
-  cwd: string;
-  env: Record<string, string>;
-  mcpServers?: Record<string, McpHttpServerConfig>;
-  worktree?: WorktreeTarget;
-}
+const McpHttpServerConfigSchema = z.object({
+  type: z.literal("http"),
+  url: z.url(),
+  headers: z.record(z.string(), z.string()).optional(),
+});
 
-export interface McpToolRef {
-  kind: "mcp";
-  server: "hub";
-  tool: string;
-}
+export const DaemonCreateAgentOptionsSchema = z.object({
+  provider: z.string(),
+  title: z.string().optional(),
+  workspaceTitle: z.string().optional(),
+  background: z.boolean().optional(),
+  mode: z.string().optional(),
+  model: z.string().optional(),
+  thinkingOptionId: z.string().optional(),
+  providerOptions: z.record(z.string(), z.json()).optional(),
+  toolPolicy: z
+    .object({
+      preapproved: z
+        .array(
+          z.object({
+            kind: z.literal("mcp"),
+            server: z.literal("hub"),
+            tool: z.string(),
+          }),
+        )
+        .readonly(),
+    })
+    .optional(),
+  cwd: z.string(),
+  env: z.record(z.string(), z.string()),
+  mcpServers: z.record(z.string(), McpHttpServerConfigSchema).optional(),
+  worktree: WorktreeTargetSchema.optional(),
+});
+export type DaemonCreateAgentOptions = z.infer<typeof DaemonCreateAgentOptionsSchema>;
+export type ToolPolicy = NonNullable<DaemonCreateAgentOptions["toolPolicy"]>;
+export type McpToolRef = ToolPolicy["preapproved"][number];
+export type McpHttpServerConfig = z.infer<typeof McpHttpServerConfigSchema>;
 
-export interface ToolPolicy {
-  preapproved: readonly McpToolRef[];
-}
+export const AgentConfigApplySchema = z.object({
+  modeId: z.string().optional(),
+  modelId: z.string().nullable().optional(),
+  thinkingOptionId: z.string().nullable().optional(),
+});
+export type AgentConfigApply = z.infer<typeof AgentConfigApplySchema>;
 
-export interface McpHttpServerConfig {
-  type: "http";
-  url: string;
-  headers?: Record<string, string>;
-}
+export const MAX_EXPLICIT_AGENT_TITLE_CHARS = 200;
 
 export type DaemonTimelineItem = Extract<
   HubExecutionAgentStreamEvent,
@@ -61,6 +77,7 @@ export interface DaemonAgentUpdateEvent {
   agentId: string;
   agent: HubExecutionAgentSnapshot;
   timestamp: string;
+  turnCompleted?: true;
 }
 
 export type DaemonEvent = DaemonAgentStreamDaemonEvent | DaemonAgentUpdateEvent;
@@ -83,6 +100,10 @@ export interface DaemonProject {
 
 export interface DaemonConnection {
   agents: import("./agents/index.js").AgentConnection;
+  readTimeline?(
+    executionId: string,
+    options: { after?: number; limit?: number; signal?: AbortSignal },
+  ): Promise<DaemonTimelinePage>;
   getProviderSnapshot(options: { cwd?: string }): Promise<HubProviderSnapshot>;
   refreshProviderSnapshot(options: { cwd?: string; providers?: string[] }): Promise<void>;
   /** The daemon's open projects. Empty when the daemon does not share them with Hub. */
@@ -103,7 +124,7 @@ export interface DaemonConnections {
 
 /** A durable daemon request may have succeeded before its acknowledgement was lost. */
 export class DaemonResponseLostError extends Error {
-  constructor() {
+  constructor(readonly retryAfterMs = 0) {
     super("daemon response was lost");
     this.name = "DaemonResponseLostError";
   }

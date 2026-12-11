@@ -66,7 +66,7 @@ describe("CLI authorizations", () => {
     );
     assert.equal(first.status, "authorized");
     assert.equal(first.organizationId, "org-acme");
-    assert.match(first.credential!, /^paseo_cli_/u);
+    assert.match(first.credential!, /^carniceria_cli_/u);
 
     const replay = pollSchema.parse(
       await json(

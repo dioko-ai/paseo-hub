@@ -1,5 +1,5 @@
 import { useEffect, useRef } from "react";
-import { PaseoHubLockup } from "../brand/index.js";
+import { CarniceriaLockup } from "../brand/index.js";
 import { AuthCard, AuthCardSkeleton, AuthLayout } from "../components/app/auth-layout.js";
 import { AuthActions } from "../components/app/auth-form.js";
 import { Alert } from "../components/ui/alert.js";
@@ -35,11 +35,11 @@ export function ErrorSummary({ message }: { message: string | undefined }) {
 export function LoadingEntry() {
   return (
     <main
-      aria-label="Loading Paseo Hub"
+      aria-label="Loading Carniceria"
       aria-busy="true"
       className="flex min-h-svh flex-col items-center justify-center gap-6 bg-background p-6"
     >
-      <PaseoHubLockup />
+      <CarniceriaLockup />
       {/* The card whichever screen wins will be, held open at its own size so the mark
           does not jump up the page when the account resolves. */}
       <div className="w-full max-w-sm">
@@ -52,7 +52,7 @@ export function LoadingEntry() {
 export function FailedEntry({ message }: { message: string }) {
   return (
     <AuthLayout>
-      <AuthCard titleId="account-failed-heading" title="Sign in to Paseo Hub">
+      <AuthCard titleId="account-failed-heading" title="Sign in to Carniceria">
         <Alert variant="destructive">{message}</Alert>
       </AuthCard>
     </AuthLayout>
@@ -70,7 +70,7 @@ export function UnavailableInvitation({ message }: { message: string | undefined
         {message === undefined ? null : <Alert variant="destructive">{message}</Alert>}
         <AuthActions>
           <Button asChild size="lg">
-            <a href="/">Continue to Paseo Hub</a>
+            <a href="/">Continue to Carniceria</a>
           </Button>
         </AuthActions>
       </AuthCard>

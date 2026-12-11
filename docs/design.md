@@ -32,7 +32,7 @@ controls. `src/typography-policy.test.ts` enforces the parts a regex can see; th
 
 ## Tokens
 
-All tokens live in `src/styles.css`. Values come from Linear's measured ramp; Paseo green survives only
+All tokens live in `src/styles.css`. Values come from Linear's measured ramp; Brand green survives only
 as the focus ring, the `primary` fill, and code-editor accents. Hub has no link colour.
 
 ### Surfaces and text

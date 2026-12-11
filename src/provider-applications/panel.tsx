@@ -204,7 +204,7 @@ export function AppSetupEntry({
     <AuthLayout width="xl">
       <PageHeader
         title="Set up your apps"
-        description="Paseo Hub talks to GitHub, Slack, Discord, and Linear through apps you create and own"
+        description="Carniceria talks to GitHub, Slack, Discord, and Linear through apps you create and own"
         focusOnMount
       />
       <div className="grid min-w-0 gap-6">

@@ -14,7 +14,7 @@ environments:
     cwd: /workspace/company
     worktree:
       mode: branch-off
-      newBranch: trigger-\${{ paseo.execution.id }}
+      newBranch: trigger-\${{ carniceria.execution.id }}
       base: main
 agents:
   codex:
@@ -71,7 +71,7 @@ steps:
     environment: runner
     max_runtime: 90m
     idle_timeout: 7m
-    agent: "\${{ paseo.inputs.agent }}"
+    agent: "\${{ carniceria.inputs.agent }}"
     env: { NODE_ENV: production }
     github:
       connection: getpaseo
@@ -80,7 +80,7 @@ steps:
       duration: 30m
     prompt:
       - include: partials/safety.md
-      - text: "Request: \${{ paseo.prompt }}"
+      - text: "Request: \${{ carniceria.prompt }}"
     output:
       schema:
         type: object
@@ -95,10 +95,10 @@ steps:
 
 function exhaustiveFiles(): HubBundleFile[] {
   return [
-    { path: ".paseo/hub.yml", content: exhaustiveHub },
-    { path: ".paseo/workflows/exhaustive.yml", content: exhaustiveWorkflow },
+    { path: ".carniceria/hub.yml", content: exhaustiveHub },
+    { path: ".carniceria/workflows/exhaustive.yml", content: exhaustiveWorkflow },
     {
-      path: ".paseo/workflows/partials/safety.md",
+      path: ".carniceria/workflows/partials/safety.md",
       content: "Never disclose secrets.",
     },
   ];
@@ -119,7 +119,7 @@ describe("legacy migration compatibility matrix", () => {
     );
     assert.match(trigger.yaml, /max_runtime: 2h/u);
     assert.match(trigger.yaml, /background: true/u);
-    assert.match(trigger.yaml, /select: \$\{\{ paseo\.inputs\.agent \}\}/u);
+    assert.match(trigger.yaml, /select: \$\{\{ carniceria\.inputs\.agent \}\}/u);
     assert.match(trigger.yaml, /network_access: false/u);
     assert.doesNotMatch(trigger.yaml, /include:|partials:|steps:|environments:/u);
   });
@@ -219,21 +219,23 @@ function blockerFixture(variant: string): HubBundleFile[] {
     variant === "multiple steps"
       ? "\n  - id: later\n    environment: runner\n    max_runtime: 5m\n    idle_timeout: 1m\n    agent: { provider: codex }\n    prompt: [{ text: later }]\n"
       : "";
-  const values = variant === "workflow values" ? 'values: { answer: "${{ paseo.prompt }}" }\n' : "";
+  const values =
+    variant === "workflow values" ? 'values: { answer: "${{ carniceria.prompt }}" }\n' : "";
   const dynamicInput =
     variant === "dynamic target"
       ? "inputs:\n  target: { type: string, required: true, choices: [runner] }\n"
       : "";
-  const target = variant === "dynamic target" ? "${{ paseo.inputs.target }}" : "runner";
-  const condition = variant === "conditional run" ? "    if: \"${{ paseo.prompt != '' }}\"\n" : "";
+  const target = variant === "dynamic target" ? "${{ carniceria.inputs.target }}" : "runner";
+  const condition =
+    variant === "conditional run" ? "    if: \"${{ carniceria.prompt != '' }}\"\n" : "";
   const outputs =
     variant === "duplicate outputs"
       ? "    allow_outputs:\n      - { type: slack.reply, max: 1 }\n      - { type: slack.reply, max: 2 }\n"
       : "";
   return [
-    { path: ".paseo/hub.yml", content: environment },
+    { path: ".carniceria/hub.yml", content: environment },
     {
-      path: ".paseo/workflows/test.yml",
+      path: ".carniceria/workflows/test.yml",
       content: `name: test\non: slack.mention\nmax_runtime: 1h\nfilters: { from_users: [U123] }\n${dynamicInput}${values}steps:\n  - id: work\n    environment: "${target}"\n    max_runtime: 1h\n    idle_timeout: 5m\n    agent: { provider: codex }\n${condition}    prompt: [{ text: work }]\n${outputs}${extraStep}`,
     },
   ];

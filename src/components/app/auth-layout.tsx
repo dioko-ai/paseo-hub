@@ -1,6 +1,6 @@
 import { useEffect, useRef, type ReactNode } from "react";
 
-import { PaseoHubLockup } from "../../brand/index.js";
+import { CarniceriaLockup } from "../../brand/index.js";
 import { cn } from "../../lib/utils.js";
 import { Skeleton } from "../ui/skeleton.js";
 import { FieldSkeleton } from "./form-field.js";
@@ -32,7 +32,7 @@ export function AuthLayout({
         width === "lg" ? "justify-start py-10" : "justify-center",
       )}
     >
-      <PaseoHubLockup />
+      <CarniceriaLockup />
       <div className={cn("min-w-0 w-full", LAYOUT_WIDTHS[width])}>{children}</div>
     </main>
   );

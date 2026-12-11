@@ -222,8 +222,8 @@ export class OrganizationTriggers {
     await expect(this.page.getByRole("radiogroup", { name: "Agent continuity" })).toBeVisible();
   }
 
-  /** Whether the trigger's agents start hidden in Paseo, and whether Paseo archives them after. */
-  async setPaseoVisibility(visibility: { background: boolean; autoArchive: boolean }) {
+  /** The trigger's background and archive settings. */
+  async setExecutionVisibility(visibility: { background: boolean; autoArchive: boolean }) {
     await this.openContinuity();
     await this.page
       .getByRole("checkbox", { name: "Run in background" })

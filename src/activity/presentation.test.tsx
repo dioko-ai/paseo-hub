@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { resourceLabel, runSession, sessionLink, sessionVisibility } from "./presentation.js";
+import { resourceLabel, runSession, sessionVisibility } from "./presentation.js";
 
 const agent = (daemonAgentId: string | null) => ({ execution: { id: "execution", daemonAgentId } });
 
@@ -27,20 +27,8 @@ describe("resourceLabel", () => {
   });
 });
 
-describe("sessionLink", () => {
-  it("opens the agent in Paseo directly when Hub knows its deep link", () => {
-    expect(sessionLink({ id: "execution", deepLink: "paseo://h/server/agent/agent-1" })).toBe(
-      "paseo://h/server/agent/agent-1",
-    );
-  });
-
-  it("falls back to Hub's open page when the deep link is unknown", () => {
-    expect(sessionLink({ id: "execution", deepLink: null })).toBe("/open/executions/execution");
-  });
-});
-
 describe("sessionVisibility", () => {
-  it("says nothing for an agent Paseo lists like any other", () => {
+  it("says nothing when neither setting was requested", () => {
     expect(sessionVisibility({ background: false, autoArchive: false })).toBeUndefined();
   });
 
@@ -49,7 +37,6 @@ describe("sessionVisibility", () => {
     (autoArchive) => {
       const note = sessionVisibility({ background: true, autoArchive });
       expect(note).toContain("This run requested a background workspace");
-      expect(note).toContain("If the agent is hidden, turn on Show background");
     },
   );
 
@@ -58,7 +45,7 @@ describe("sessionVisibility", () => {
     (background) => {
       const note = sessionVisibility({ background, autoArchive: true });
       expect(note).toContain("Auto-archive is on for this run");
-      expect(note).toContain("Hub skips archiving if another run is using the agent");
+      expect(note).toContain("Carniceria skips archiving if another run is using the agent");
     },
   );
 });

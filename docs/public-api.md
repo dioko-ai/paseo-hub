@@ -11,21 +11,21 @@ Hub exposes organization-scoped operator operations under `/api/v1`:
 | Dispatch a durable manual run               | `runs:dispatch`          | `POST /api/v1/manual-runs`               |
 | Issue a short-lived daemon enrollment token | `daemons:enroll`         | `POST /api/v1/daemons/enrollment-tokens` |
 
-Create a scoped API key in the Hub dashboard or approve `paseo hub login` in the browser, then send the resulting organization credential as `Authorization: Bearer <credential>`. CLI credentials carry all current operator scopes, are stored server-side only as verifiers, and can be revoked under Settings → API keys → CLI logins. They are not daemon credentials.
+Create a scoped API key in the Carniceria dashboard and send it as an Authorization bearer credential. For daemon setup, approve `carniceria-daemon enroll` in the browser. The command requests and uses the organization credential to enroll the host. CLI credentials carry all current operator scopes, are stored server-side only as verifiers, and can be revoked under Settings → API keys → CLI logins. They are not daemon credentials.
 
-CLI login starts anonymously at `POST /api/v1/cli-authorizations` and polls at `POST /api/v1/cli-authorizations/poll`. An authenticated owner or admin explicitly approves the active organization at `/cli-login`. The expiring grant is poll-throttled and discloses its durable credential exactly once. Daemons enroll only through the short-lived, single-use token issued by the authenticated enrollment-token operation. A daemon may connect with no permissions and remain available for identity and presence only; only daemons that explicitly grant `hub.execute` are eligible workflow targets.
+CLI login starts anonymously at `POST /api/v1/cli-authorizations` and polls at `POST /api/v1/cli-authorizations/poll`. An authenticated owner or admin explicitly approves the active organization at `/cli-login`. The expiring grant is poll-throttled and discloses its durable credential exactly once. Daemons enroll only through the short-lived, single-use token issued by the authenticated enrollment-token operation. Connecting a daemon requires `hub.execute`.
 
 The canonical, executable operation and schema reference is served by each Hub instance at `/api/reference`; its OpenAPI 3.1 document is `/api/openapi.json`. There are no unversioned operator aliases.
 
 Every canonical `/api/v1` response, including unknown paths and wrong methods, uses RFC 9457 `application/problem+json` on failure and includes `X-Request-ID`; callers may supply that header to correlate a request. Wrong methods return `405` with `Allow`, while unknown paths return `404`. Every `401` response also includes `WWW-Authenticate: Bearer`.
 
-Configuration YAML may include an optional top-level `name` slug as deployment metadata. An explicit request `projectSlug` (including the CLI's `--project`/`-p` option) is authoritative. Otherwise Hub resolves or creates the named project in the authenticated organization; without either field, it resolves or restores that organization's `default` project. Changing `name` targets a different project and leaves the old project's history intact.
+Configuration YAML may include an optional top-level `name` slug as deployment metadata. An explicit request `projectSlug` is authoritative. Otherwise Hub resolves or creates the named project in the authenticated organization; without either field, it resolves or restores that organization's `default` project. Changing `name` targets a different project and leaves the old project's history intact.
 
 Configuration validation and installation accept the same YAML, optional `projectSlug`, and prompt-partial bundle. Both use the same parser, compiler, project selection, daemon/provider resolution, and business validation. Validation returns the resolved `projectSlug` and `wouldCreateProject` without creating a project, recording a revision, or changing active configuration. Installation silently creates a missing bundle-named or default project, then records and activates the revision.
 
 ## Inbound webhooks
 
-Choose **Webhook received** in the trigger editor, or save this trigger in `.paseo/triggers/alert-handler.yml` and run `paseo hub deploy`.
+Choose **Webhook received** in the trigger editor or install the YAML through the public API.
 
 ```yaml
 name: alert-handler
@@ -37,7 +37,7 @@ run:
   prompt: Summarize the alert and call finish_execution with the summary.
 ```
 
-Hub assigns a random endpoint path of the form `/webhooks/wh_<random-id>` and a bearer secret. Only the secret's hash is stored. A trigger created in the editor opens on its endpoint and shows the secret once, with an example request that already carries it. Store the secret in the sender's secret store before you leave the page. A trigger created with `paseo hub deploy` gets a secret that is never shown, so open the trigger and choose **Rotate secret**, or send `POST /api/v1/triggers/webhook-secret` with `{"triggerId":"<trigger-id>"}` and an organization credential with `configuration:install`. The API returns `{ path, secret }`. Each rotation replaces the previous secret. An endpoint created before Hub generated secrets shows **Secret required** and **Create secret**. Redeploying the same trigger name with `webhook.received` preserves the endpoint and its secret.
+Hub assigns a random endpoint path of the form `/webhooks/wh_<random-id>` and a bearer secret. Only the secret's hash is stored. A trigger created in the editor opens on its endpoint and shows the secret once, with an example request that already carries it. Store the secret in the sender's secret store before you leave the page. A trigger created with the public API gets a secret that is never shown, so open the trigger and choose **Rotate secret**, or send `POST /api/v1/triggers/webhook-secret` with `{"triggerId":"<trigger-id>"}` and an organization credential with `configuration:install`. The API returns `{ path, secret }`. Each rotation replaces the previous secret. An endpoint created before Hub generated secrets shows **Secret required** and **Create secret**. Redeploying the same trigger name with `webhook.received` preserves the endpoint and its secret.
 
 ```sh
 curl -X POST "$WEBHOOK_URL" \
@@ -58,7 +58,7 @@ Hub accepts UTF-8 bodies up to 32 KiB and validates JSON media types. A literal 
 | 413    | The body exceeds 32 KiB                                                          |
 | 429    | The endpoint has already accepted 60 new deliveries in its current minute window |
 
-Hub appends the body and limited delivery metadata to the agent prompt as untrusted external data. To choose where it appears, insert the standalone `${{ paseo.prompt }}` expression in the instructions. Execution uses the same monthly meter as other Hub runs. If another run consumes the remaining allowance after a delivery is accepted, the execution meter records the denial in run history.
+Hub appends the body and limited delivery metadata to the agent prompt as untrusted external data. To choose where it appears, insert the standalone `${{ carniceria.prompt }}` expression in the instructions. Execution uses the same monthly meter as other Hub runs. If another run consumes the remaining allowance after a delivery is accepted, the execution meter records the denial in run history.
 
 ## Workflow MCP tools
 
@@ -70,7 +70,7 @@ An opted-in manual or scheduled run can call `slack_post` with `follow_thread: t
 records Slack's confirmed channel and timestamp alongside the originating trigger and continuation
 key. For the following 24 hours, the Slack route for that trigger can reuse the agent, subject to
 its current channel and sender filters. The paired trigger events share integration tools, including
-`slack_post` for in-thread replies. A shared prompt that uses `${{ paseo.context }}` receives
+`slack_post` for in-thread replies. A shared prompt that uses `${{ carniceria.context }}` receives
 `null` on manual kickoff, schedule context on a scheduled kickoff, and Slack context on each follow-up, including the workspace and sender IDs and available profile names.
 
 The Slack app must receive `message.channels` or `message.groups` events to follow replies without a
@@ -79,11 +79,11 @@ event in its Slack settings.
 
 ## Trigger prompt and optional context
 
-For conversation triggers, `${{ paseo.prompt }}` contains the complete received text, including provider mentions, command markers, typed-input headers, and whitespace. Parsing those elements can select a trigger or populate `${{ paseo.inputs }}`, but never rewrites the prompt. Structured manual input without a textual prompt produces an empty string. `${{ paseo.context }}` is a separate opt-in merge value containing safe ambient provider data. Each workflow step opts in independently. Hub includes provider context and attachment descriptors only when the step uses `${{ paseo.context }}`. Context history and attachment descriptors are fetched and materialized only when an opting step launches; attachment descriptors are Hub URLs scoped to that execution. Provider credentials, raw tokens, private provider download URLs, and unrelated webhook fields are not exposed.
+For conversation triggers, `${{ carniceria.prompt }}` contains the complete received text, including provider mentions, command markers, typed-input headers, and whitespace. Parsing those elements can select a trigger or populate `${{ carniceria.inputs }}`, but never rewrites the prompt. Structured manual input without a textual prompt produces an empty string. `${{ carniceria.context }}` is a separate opt-in merge value containing safe ambient provider data. Each workflow step opts in independently. Hub includes provider context and attachment descriptors only when the step uses `${{ carniceria.context }}`. Context history and attachment descriptors are fetched and materialized only when an opting step launches; attachment descriptors are Hub URLs scoped to that execution. Provider credentials, raw tokens, private provider download URLs, and unrelated webhook fields are not exposed.
 
-When a step grants Discord `post` access, Hub gives the agent an Open in Paseo link to share in Discord. Slack replies send the supplied message text without an automatic footer. The link requires a configured HTTPS Hub URL and a recorded daemon agent. Organization members can use that link to open the session or view the execution in Hub.
+When a step grants Discord `post` access, Hub gives the agent an View run in Carniceria link to share in Discord. Slack replies send the supplied message text without an automatic footer. The link requires a configured HTTPS Hub URL and a recorded daemon agent. Organization members can use that link to open the session or view the execution in Hub.
 
-Daemon environments may author `worktree.newBranch: "trigger-${{ paseo.execution.id }}"` for a stable branch name unique to each agent execution. Hub materializes the execution UUID before persisting or dispatching the launch intent; recovery reuses that fully rendered intent. This is independent of whether a manual, Slack, Discord, GitHub, or Linear trigger selected the reusable environment. No prompt, context, input, value, step output, or provider event namespace is available in environment configuration, and unsupported expressions fail bundle activation at the authored `newBranch` field.
+Daemon environments may author `worktree.newBranch: "trigger-${{ carniceria.execution.id }}"` for a stable branch name unique to each agent execution. Hub materializes the execution UUID before persisting or dispatching the launch intent; recovery reuses that fully rendered intent. This is independent of whether a manual, Slack, Discord, GitHub, or Linear trigger selected the reusable environment. No prompt, context, input, value, step output, or provider event namespace is available in environment configuration, and unsupported expressions fail bundle activation at the authored `newBranch` field.
 
 `deliveryKey` is caller-supplied request identity for the existing durable manual-event path. Hub namespaces it by the authenticated organization and resolved project before persistence, so the same caller key can be used independently in different tenants or projects. Existing receipt/run de-duplication applies, but this API does not promise exactly-once execution or guaranteed response replay; retries can still fail or conflict during restart and timing races. A successful representation contains `deliveryKey`, `providerEventReceiptId`, `triggerRunId`, `configuredTriggerName`, and the durable `workflowStatus`.
 
@@ -95,7 +95,7 @@ The self-hosted Scalar reference is served with a restrictive Content Security P
 from Stripe (see docs/billing.md) as marketing copy, pricing, and the figures each plan includes.
 It never includes the entitlement document itself (`granted` caps/flags/meters); that stays
 internal to `src/billing/` and `src/entitlements/`. This is the shape the marketing site
-(paseo.sh) fetches to render pricing; Hub itself has no pricing page.
+fetches to render pricing; Hub itself has no pricing page.
 
 It returns every plan the instance offers, the free one included, in catalog order. Today that is
 two:
@@ -151,7 +151,7 @@ two:
       "features": [
         {
           "key": "hub-operation",
-          "label": "Paseo operates Hub",
+          "label": "Carniceria is managed for you",
           "tooltip": null
         }
       ],

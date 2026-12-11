@@ -40,7 +40,7 @@ export function createGitHubReplyExecutor(options: { client: GitHubReplyClient }
     const item = context.event.github.item;
     if (item === null) throw new Error("GitHub event has no issue or pull request to reply to");
     const [owner, repo] = splitRepository(context.target.repository);
-    const linkedContent = withExecutionLink(args.content, input.openInPaseoUrl);
+    const linkedContent = withExecutionLink(args.content, input.executionUrl);
     await options.client.createIssueComment({
       installationId: context.target.installationId,
       owner,

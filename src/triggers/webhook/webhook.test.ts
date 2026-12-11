@@ -7,13 +7,13 @@ import { webhookYaml } from "./test-fixture.js";
 it("compiles a webhook without a connection or actor and appends the delivery prompt", () => {
   const { events } = compileTriggerDocument(webhookYaml);
   expect(events).toMatchObject([{ name: "alert-handler", on: "webhook.received" }]);
-  expect(JSON.stringify(events[0]?.steps[0]?.prompt)).toContain("paseo.prompt");
+  expect(JSON.stringify(events[0]?.steps[0]?.prompt)).toContain("carniceria.prompt");
 });
 
 it.each([
-  ["Read the delivery: ${{paseo.prompt}}", "Read the delivery: webhook payload"],
-  ["Read the delivery: ${{ (paseo.prompt) }}", "Read the delivery: webhook payload"],
-  ["Delivery received: ${{ paseo.prompt != '' }}", "Delivery received: true\nwebhook payload"],
+  ["Read the delivery: ${{carniceria.prompt}}", "Read the delivery: webhook payload"],
+  ["Read the delivery: ${{ (carniceria.prompt) }}", "Read the delivery: webhook payload"],
+  ["Delivery received: ${{ carniceria.prompt != '' }}", "Delivery received: true\nwebhook payload"],
 ])("renders the delivery once with instructions %s", (instructions, expected) => {
   const { events } = compileTriggerDocument(
     webhookYaml.replace("Summarize the alert.", JSON.stringify(instructions)),

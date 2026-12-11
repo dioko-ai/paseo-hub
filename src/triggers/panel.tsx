@@ -946,7 +946,7 @@ function AgentFields({
               name="continuationKey"
               value={form.continuationKey}
               onChange={(continuationKey) => onChange({ ...form, continuationKey })}
-              description="A key or expression, like ${{ paseo.inputs.ticket }}"
+              description="A key or expression, like ${{ carniceria.inputs.ticket }}"
               required
               {...fieldError(errors, "continuationKey")}
             />
@@ -954,7 +954,7 @@ function AgentFields({
           <CheckboxField
             id="trigger-background"
             label="Run in background"
-            description="On daemons that support background workspaces, turn on Show background in Paseo to see the agent"
+            description="Background workspaces are supported only when the host advertises that capability"
             checked={form.background}
             onChange={(background) => onChange({ ...form, background })}
           />
@@ -1108,7 +1108,7 @@ function PromptEditor({
   );
 }
 
-const MERGE_TAGS = ["${{ paseo.prompt }}", "${{ paseo.context }}"] as const;
+const MERGE_TAGS = ["${{ carniceria.prompt }}", "${{ carniceria.context }}"] as const;
 
 function ProviderCatalogFields({
   form,
@@ -1273,6 +1273,6 @@ function defaultForm(snapshot: TriggerSnapshot): TriggerFormValue {
     githubDuration: "",
     tools: {},
     prompt:
-      "Handle this request in the originating conversation.\n\nWhen hub.reply is available, use it for useful progress updates and your final user-facing response. Call hub.finish_execution once the request is complete.\n\nRequest:\n${{ paseo.prompt }}",
+      "Handle this request in the originating conversation.\n\nWhen hub.reply is available, use it for useful progress updates and your final user-facing response. Call hub.finish_execution once the request is complete.\n\nRequest:\n${{ carniceria.prompt }}",
   };
 }

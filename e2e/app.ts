@@ -9,8 +9,8 @@ import { mkdir, mkdtemp, open, readFile, rm, unlink } from "node:fs/promises";
 import { promisify } from "node:util";
 import { test as base } from "@playwright/test";
 import { z } from "zod";
-import { PaseoHub, type BuiltApplication, type BuiltApplicationOptions } from "./helpers/hub.js";
-import { SourcePaseo } from "./helpers/source-paseo.js";
+import { Carniceria, type BuiltApplication, type BuiltApplicationOptions } from "./helpers/hub.js";
+import { TestHost } from "./helpers/host.js";
 import type { BrowserDiscordEvent } from "../src/e2e/harness/browser-providers.js";
 import type { BrowserProviderScenario } from "../src/e2e/harness/browser-providers.js";
 import type { FixtureBillingProduct } from "../src/e2e/harness/browser-billing.js";
@@ -21,7 +21,7 @@ const billingInspectSchema = z.object({ reportedSeatQuantity: z.number().nullabl
 const slackSocketEvidenceSchema = z.object({ receipts: z.number(), runs: z.number() });
 
 export const test = base.extend<{
-  hub: PaseoHub;
+  hub: Carniceria;
   projectExternal: ProjectExternalFacts;
   billing: boolean;
   providerScenario: BrowserProviderScenario;
@@ -53,13 +53,13 @@ export const test = base.extend<{
         providerScenario,
       });
       await provide(
-        new PaseoHub(
+        new Carniceria(
           primary,
           browser,
           page,
           context.request,
           (options) => applications.start(options),
-          () => applications.startSourcePaseo(),
+          (realCodex) => applications.createHost(realCodex),
         ),
       );
       if (testInfo.status !== testInfo.expectedStatus) {
@@ -79,7 +79,7 @@ export const test = base.extend<{
 
 class BuiltApplications {
   private readonly running: RunningApplication[] = [];
-  private readonly sourcePaseos: SourcePaseo[] = [];
+  private readonly hosts: TestHost[] = [];
 
   async start(options: BuiltApplicationOptions = {}): Promise<BuiltApplication> {
     const dataDirectory = await mkdtemp(join(tmpdir(), "paseo-e2e-pglite-"));
@@ -192,10 +192,10 @@ class BuiltApplications {
 
   async stop(): Promise<void> {
     await Promise.all(
-      this.sourcePaseos
+      this.hosts
         .splice(0)
         .reverse()
-        .map((source) => source.stop()),
+        .map((host) => host.stop()),
     );
     const applications = this.running.splice(0).reverse();
     await Promise.all(
@@ -211,10 +211,10 @@ class BuiltApplications {
     );
   }
 
-  async startSourcePaseo(): Promise<SourcePaseo> {
-    const source = await SourcePaseo.start();
-    this.sourcePaseos.push(source);
-    return source;
+  async createHost(realCodex = false): Promise<TestHost> {
+    const host = await TestHost.create(realCodex);
+    this.hosts.push(host);
+    return host;
   }
 }
 
@@ -253,12 +253,12 @@ function applicationEnvironment(input: ApplicationEnvironmentInput): NodeJS.Proc
   const environment: NodeJS.ProcessEnv = {
     ...process.env,
     PORT: String(input.port),
-    PASEO_HUB_BIND: "127.0.0.1",
-    PASEO_REGISTRATION_MODE:
+    CARNICERIA_BIND: "127.0.0.1",
+    CARNICERIA_REGISTRATION_MODE:
       input.registrationMode ?? (input.bootstrap === undefined ? "open" : "invite_only"),
-    PASEO_ORGANIZATION_CREATION:
+    CARNICERIA_ORGANIZATION_CREATION:
       input.organizationCreation ?? (input.bootstrap === undefined ? "open" : "disabled"),
-    PASEO_HUB_AUTH_SECRET: browserAuthEnabled
+    CARNICERIA_AUTH_SECRET: browserAuthEnabled
       ? "phase-zero-playwright-secret-at-least-32-characters"
       : `phase-zero-isolated-disabled-auth-${randomUUID()}`,
     PASEO_BROWSER_AUTH_ENABLED: String(browserAuthEnabled),
@@ -274,7 +274,7 @@ function applicationEnvironment(input: ApplicationEnvironmentInput): NodeJS.Proc
       (input.providerConnections === false ? "not-configured" : "connected"),
     PASEO_BROWSER_PROVIDER_APPS: input.providerApplications === true ? "dynamic" : "static",
     ...(input.reverseProxy === true
-      ? { PASEO_HUB_TRUSTED_CLIENT_IP_HEADER: "x-paseo-e2e-client-ip" }
+      ? { CARNICERIA_TRUSTED_CLIENT_IP_HEADER: "x-paseo-e2e-client-ip" }
       : {}),
     ...(input.tls === undefined
       ? {}
@@ -282,24 +282,24 @@ function applicationEnvironment(input: ApplicationEnvironmentInput): NodeJS.Proc
     ...environmentAppVariables(input.environmentApps ?? []),
     ...(input.socialSignIn === true
       ? {
-          PASEO_AUTH_GOOGLE_CLIENT_ID: "e2e-google-client",
-          PASEO_AUTH_GOOGLE_CLIENT_SECRET: "e2e-google-secret",
-          PASEO_AUTH_GITHUB_CLIENT_ID: "e2e-github-client",
-          PASEO_AUTH_GITHUB_CLIENT_SECRET: "e2e-github-secret",
+          CARNICERIA_AUTH_GOOGLE_CLIENT_ID: "e2e-google-client",
+          CARNICERIA_AUTH_GOOGLE_CLIENT_SECRET: "e2e-google-secret",
+          CARNICERIA_AUTH_GITHUB_CLIENT_ID: "e2e-github-client",
+          CARNICERIA_AUTH_GITHUB_CLIENT_SECRET: "e2e-github-secret",
         }
       : {}),
     ...(input.bootstrap === undefined
       ? {}
       : {
-          PASEO_BOOTSTRAP_ORGANIZATION: input.bootstrap.organizationName,
-          PASEO_BOOTSTRAP_OWNER_EMAIL: input.bootstrap.ownerEmail,
-          PASEO_BOOTSTRAP_OWNER_PASSWORD: input.bootstrap.ownerPassword,
+          CARNICERIA_BOOTSTRAP_ORGANIZATION: input.bootstrap.organizationName,
+          CARNICERIA_BOOTSTRAP_OWNER_EMAIL: input.bootstrap.ownerEmail,
+          CARNICERIA_BOOTSTRAP_OWNER_PASSWORD: input.bootstrap.ownerPassword,
         }),
   };
   delete environment["DATABASE_URL"];
-  environment["PASEO_HUB_DATA_DIR"] = input.dataDirectory;
-  if (input.appUrl === undefined) delete environment["PASEO_HUB_APP_URL"];
-  else environment["PASEO_HUB_APP_URL"] = input.appUrl;
+  environment["CARNICERIA_DATA_DIR"] = input.dataDirectory;
+  if (input.appUrl === undefined) delete environment["CARNICERIA_APP_URL"];
+  else environment["CARNICERIA_APP_URL"] = input.appUrl;
   return environment;
 }
 
@@ -501,7 +501,7 @@ interface PortLease {
   release(): Promise<void>;
 }
 
-const PORT_LEASE_DIRECTORY = join(process.cwd(), "test-results", "port-leases");
+const PORT_LEASE_DIRECTORY = join(process.cwd(), ".dev", "playwright-port-leases");
 
 async function reservePort(): Promise<PortLease> {
   await mkdir(PORT_LEASE_DIRECTORY, { recursive: true });

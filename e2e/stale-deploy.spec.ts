@@ -1,6 +1,6 @@
 import { expect, type Page } from "@playwright/test";
 import { test } from "./app.js";
-import type { PaseoHub } from "./helpers/hub.js";
+import type { Carniceria } from "./helpers/hub.js";
 import { projectApp } from "./helpers/projects/index.js";
 
 const owner = {
@@ -75,7 +75,7 @@ test("ordinary server function failures do not offer a reload", async ({ hub, pa
   });
 });
 
-async function openOrganizationHome(hub: PaseoHub, page: Page) {
+async function openOrganizationHome(hub: Carniceria, page: Page) {
   await hub.signUpAs("owner", owner);
   await hub.createOrganization("owner", "Acme");
   await expect(page.getByRole("heading", { name: "Home", exact: true })).toBeVisible();
