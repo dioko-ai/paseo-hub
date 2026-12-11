@@ -59,7 +59,7 @@ export function createSlackIntegrationTools(
         key !== `slack-posted-thread:${intent.triggerRunId}`
       ) {
         throw new IntegrationToolError(
-          "Thread following is available for new posts from opted-in manual runs.",
+          "Thread following is available for new posts from opted-in manual or scheduled runs.",
         );
       }
       const posted = await postSlack(api, input);

@@ -64,14 +64,14 @@ Hub appends the body and limited delivery metadata to the agent prompt as untrus
 
 Hub sends each daemon the rendered prompt. Execution tools are exposed through the injected Hub MCP server. Hub passes the selected provider settings and its MCP server without imposing a provider-side tool policy; missing MCP support does not exclude a provider. Hub requires authenticated completion and authorizes output calls at its own endpoint. Completion is exposed as `finish_execution`; allowed and materialized output tools use their registered names, such as `reply`. For structured-output steps, `finish_execution` accepts the configured result under `output`. Completing an execution does not necessarily complete the whole workflow.
 
-### Following a thread opened by a manual run
+### Following a thread opened by a manual or scheduled run
 
-An opted-in manual run can call `slack_post` with `follow_thread: true` on a top-level post. Hub
+An opted-in manual or scheduled run can call `slack_post` with `follow_thread: true` on a top-level post. Hub
 records Slack's confirmed channel and timestamp alongside the originating trigger and continuation
 key. For the following 24 hours, the Slack route for that trigger can reuse the agent, subject to
 its current channel and sender filters. The paired trigger events share integration tools, including
 `slack_post` for in-thread replies. A shared prompt that uses `${{ paseo.context }}` receives
-`null` on manual kickoff and Slack context on each follow-up.
+`null` on manual kickoff, schedule context on a scheduled kickoff, and Slack context on each follow-up.
 
 The Slack app must receive `message.channels` or `message.groups` events to follow replies without a
 mention. Both checked-in app manifests request these events. For an existing app, enable the relevant

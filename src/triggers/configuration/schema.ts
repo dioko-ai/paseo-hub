@@ -182,7 +182,7 @@ function validatePostedSlackThreads(trigger: TriggerDocument, context: z.Refinem
     const slack = trigger.on["slack.mention"];
     const grant = trigger.run.tools.slack;
     if (
-      trigger.on["manual.run"] === undefined ||
+      (trigger.on["manual.run"] === undefined && trigger.on["schedule.tick"] === undefined) ||
       slack?.connection !== grant.connection ||
       !slack.filters?.channels?.length ||
       !slack.filters.channels.every((channel) => grant.channels.includes(channel)) ||
@@ -197,7 +197,7 @@ function validatePostedSlackThreads(trigger: TriggerDocument, context: z.Refinem
         code: "custom",
         path: ["run", "tools", "slack", "follow_posted_threads"],
         message:
-          "Following posted threads requires manual.run and slack.mention with the same connection, granted channels, from_users, post access, and conversation continuation. Use slack_post for replies and a persistent target without temporary GitHub access.",
+          "Following posted threads requires manual.run or schedule.tick, plus slack.mention with the same connection, granted channels, from_users, post access, and conversation continuation. Use slack_post for replies and a persistent target without temporary GitHub access.",
       });
     }
   }
