@@ -35,12 +35,12 @@ test("marks prereleases without selecting a different changelog section", () => 
 });
 
 test("publishes latest only for stable releases", () => {
-  assert.deepEqual(imageTags("GetPaseo", { version: "0.1.0", prerelease: false }), [
-    "ghcr.io/getpaseo/hub:0.1.0",
-    "ghcr.io/getpaseo/hub:latest",
+  assert.deepEqual(imageTags("Dioko-AI", { version: "0.1.0", prerelease: false }), [
+    "ghcr.io/dioko-ai/carniceria:0.1.0",
+    "ghcr.io/dioko-ai/carniceria:latest",
   ]);
-  assert.deepEqual(imageTags("GetPaseo", { version: "0.2.0-beta.1", prerelease: true }), [
-    "ghcr.io/getpaseo/hub:0.2.0-beta.1",
+  assert.deepEqual(imageTags("Dioko-AI", { version: "0.2.0-beta.1", prerelease: true }), [
+    "ghcr.io/dioko-ai/carniceria:0.2.0-beta.1",
   ]);
 });
 

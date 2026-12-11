@@ -219,7 +219,7 @@ function accountEntryPresentation(
     };
   }
   if (mode === "signIn") {
-    return { title: "Sign in to Paseo Hub", description: "Your agent operations in one place" };
+    return { title: "Sign in to Carniceria", description: "Your agent operations in one place" };
   }
   return { title: "Create an account", description: "Get your agent operations in one place" };
 }
@@ -284,7 +284,7 @@ function readInvitationSignInRequest(): boolean {
   return (
     historyState !== null &&
     typeof historyState === "object" &&
-    Reflect.get(historyState, "paseoInvitationMode") === "sign-in"
+    Reflect.get(historyState, "carniceriaInvitationMode") === "sign-in"
   );
 }
 
@@ -329,7 +329,7 @@ function footerMessage(
   if (registration === "open") return undefined;
   return registration === "invite_only"
     ? "Accounts are created by invitation. Ask an organization owner to invite you"
-    : "Paseo Hub isn't accepting new accounts";
+    : "Carniceria isn't accepting new accounts";
 }
 
 export function InvitationEntry({
@@ -530,7 +530,7 @@ function useAccountCommandResult(
         const url = new URL(window.location.href);
         if (url.searchParams.has("invitation")) {
           window.history.replaceState(
-            Object.assign({}, window.history.state, { paseoInvitationMode: "sign-in" }),
+            Object.assign({}, window.history.state, { carniceriaInvitationMode: "sign-in" }),
             "",
             url,
           );

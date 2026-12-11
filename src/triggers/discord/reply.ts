@@ -27,7 +27,7 @@ export function createDiscordReplyExecutor(
     const args = DiscordReplyArgsSchema.parse(input.args);
     const context = DiscordReplyOutputContextSchema.parse(input.outputContext);
 
-    const linkedContent = withExecutionLink(args.content, input.openInPaseoUrl);
+    const linkedContent = withExecutionLink(args.content, input.executionUrl);
     await options.bot.sendConversationReply({
       channelId: context.channelId,
       threadId: context.threadId ?? null,

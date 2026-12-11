@@ -6,7 +6,7 @@ const owner = {
   password: "studio-owner-password",
 };
 
-test("a shared execution link returns an organization member to the Paseo launcher after sign-in", async ({
+test("a shared execution link returns an organization member to Activity after sign-in", async ({
   hub,
 }) => {
   await hub.signUpAs("owner", owner);
@@ -25,9 +25,8 @@ test("a shared execution link returns an organization member to the Paseo launch
     await hub.expectExecutionLinkRequiresSignIn(execution);
   });
 
-  await test.step("the owner signs in and reaches the agent launcher and the organization's activity", async () => {
+  await test.step("the owner signs in and reaches the organization's Activity", async () => {
     await hub.signInFromExecutionLink(owner);
-    await hub.expectExecutionLauncher(execution);
     await hub.viewExecutionInHub("Studio Owner");
   });
 });

@@ -327,7 +327,7 @@ describe("ProjectConfigurationStore resource compilation", () => {
     const rawConfiguration = includeConfiguration();
     const files = [
       ...configurationBundleFixture(dump(rawConfiguration)),
-      { path: ".paseo/workflows/partials/triage.md", content: PARTIAL_CONTENT },
+      { path: ".carniceria/workflows/partials/triage.md", content: PARTIAL_CONTENT },
     ];
     const revision = await store.insertGitHubBundleRevision({
       files,
@@ -393,7 +393,7 @@ describe("ProjectConfigurationStore resource compilation", () => {
       formErrors: [],
       issues: [
         {
-          path: [".paseo/workflows/discord-mention.yml", "filters", "connection"],
+          path: [".carniceria/workflows/discord-mention.yml", "filters", "connection"],
           message:
             '"missing-discord" does not match any Discord connection (connected: discord-primary "Primary guild")',
         },
@@ -473,7 +473,7 @@ describe("ProjectConfigurationStore resource compilation", () => {
       formErrors: [],
       issues: [
         {
-          path: [".paseo/workflows/discord-mention.yml", "filters", "guild"],
+          path: [".carniceria/workflows/discord-mention.yml", "filters", "guild"],
           message:
             '"1481169421832814616" does not match any Discord connection (connected: discord-primary "Primary guild")',
         },
@@ -519,7 +519,7 @@ describe("ProjectConfigurationStore resource compilation", () => {
       formErrors: [],
       issues: [
         {
-          path: [".paseo/hub.yml", "environments", "runner", "daemon"],
+          path: [".carniceria/hub.yml", "environments", "runner", "daemon"],
           message: '"missing-daemon" does not match any daemon (connected: none)',
         },
       ],

@@ -53,7 +53,7 @@ test("the whole app setup journey completes at phone width", async ({ hub }) => 
     await github.save();
     await github.expectFocusedResult("GitHub accepted this App");
     await github.expectStatus("Verified");
-    await github.expectSummary({ App: "Paseo Hub", Owner: "acme-inc", Installations: "None yet" });
+    await github.expectSummary({ App: "Carniceria", Owner: "acme-inc", Installations: "None yet" });
     await github.expectSetupStepsRetired();
     await surface.expectNothingClipped();
     await surface.shoot(SHOTS, "apps-03-github-verified.mobile");

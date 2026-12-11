@@ -8,7 +8,7 @@ describe("Discord reply executor", () => {
     "sends repeated replies through the conversation reply capability (already linked: %s)",
     async (alreadyLinked) => {
       const url = "https://hub.example/open/executions/00000000-0000-4000-8000-000000000001";
-      const link = `[Open in Paseo](${url})`;
+      const link = `[View run in Carniceria](${url})`;
       const content = alreadyLinked ? "Existing: " + link : "hello world";
       const bot = new MemoryDiscordBotClient({ selfUserId: "900" });
       const executor = createDiscordReplyExecutor({ bot });
@@ -17,7 +17,7 @@ describe("Discord reply executor", () => {
         agentExecutionId: "exec-1",
         toolType: "discord.reply",
         args: { content },
-        openInPaseoUrl: url,
+        executionUrl: url,
         outputContext: { channelId: "200", threadId: null, messageId: "300" },
       });
       await executor({
@@ -51,7 +51,7 @@ describe("Discord reply executor", () => {
       agentExecutionId: "exec-1",
       toolType: "discord.reply",
       args: { content },
-      openInPaseoUrl: "https://hub.example/open/executions/00000000-0000-4000-8000-000000000001",
+      executionUrl: "https://hub.example/open/executions/00000000-0000-4000-8000-000000000001",
       outputContext: { channelId: "200", messageId: "300" },
     });
     assert.equal(bot.messages[0]?.content, content);

@@ -261,10 +261,10 @@ async function initializeDatabaseRuntime(
 }
 
 function loadRuntimeConfig(): RuntimeConfig {
-  const trustedClientIpHeader = process.env["PASEO_HUB_TRUSTED_CLIENT_IP_HEADER"];
+  const trustedClientIpHeader = process.env["CARNICERIA_TRUSTED_CLIENT_IP_HEADER"];
   if (trustedClientIpHeader !== undefined) validateHeaderName(trustedClientIpHeader);
   return {
-    bind: process.env["PASEO_HUB_BIND"] ?? "0.0.0.0",
+    bind: process.env["CARNICERIA_BIND"] ?? "0.0.0.0",
     ...(trustedClientIpHeader === undefined ? {} : { trustedClientIpHeader }),
     authPolicy: readInstanceAuthPolicy(process.env),
   };
@@ -280,8 +280,8 @@ async function resolveHubIdentity(
   database: DatabaseRuntime,
   effectivePort: number,
 ): Promise<HubIdentity> {
-  const configuredAppUrl = nonEmptyEnvironment(process.env["PASEO_HUB_APP_URL"]);
-  const configuredAuthSecret = process.env["PASEO_HUB_AUTH_SECRET"];
+  const configuredAppUrl = nonEmptyEnvironment(process.env["CARNICERIA_APP_URL"]);
+  const configuredAuthSecret = process.env["CARNICERIA_AUTH_SECRET"];
   const configuration = createRuntimeConfiguration({
     database,
     environment: {
@@ -308,7 +308,7 @@ async function main(): Promise<void> {
   await build.startProductionRuntime();
   const config = loadRuntimeConfig();
   const port = readPort();
-  const canonicalRequestOrigin = nonEmptyEnvironment(process.env["PASEO_HUB_APP_URL"]);
+  const canonicalRequestOrigin = nonEmptyEnvironment(process.env["CARNICERIA_APP_URL"]);
   const server = createHubServer({
     fetch: (request) => build.default.fetch(request),
     upgrade: (request, socket, head) =>
@@ -324,7 +324,7 @@ async function main(): Promise<void> {
     ...(canonicalRequestOrigin === undefined ? {} : { canonicalRequestOrigin }),
   });
   const appUrl =
-    nonEmptyEnvironment(process.env["PASEO_HUB_APP_URL"]) ?? `http://localhost:${port}`;
+    nonEmptyEnvironment(process.env["CARNICERIA_APP_URL"]) ?? `http://localhost:${port}`;
   await server.listen(port, config.bind);
   logger.info(`server started, available at: ${appUrl}`);
 

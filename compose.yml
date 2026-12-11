@@ -3,11 +3,11 @@ services:
     image: postgres:17-alpine
     restart: unless-stopped
     environment:
-      POSTGRES_DB: paseo_hub
-      POSTGRES_USER: paseo
-      POSTGRES_PASSWORD: paseo
+      POSTGRES_DB: carniceria
+      POSTGRES_USER: carniceria
+      POSTGRES_PASSWORD: carniceria
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U paseo -d paseo_hub"]
+      test: ["CMD-SHELL", "pg_isready -U carniceria -d carniceria"]
       interval: 5s
       timeout: 5s
       retries: 20
@@ -15,7 +15,7 @@ services:
       - postgres-data:/var/lib/postgresql/data
 
   hub:
-    image: ghcr.io/getpaseo/hub:latest
+    image: ghcr.io/dioko-ai/carniceria:latest
     pull_policy: always
     restart: unless-stopped
     depends_on:
@@ -23,7 +23,7 @@ services:
         condition: service_healthy
     env_file: .env
     environment:
-      DATABASE_URL: postgres://paseo:paseo@postgres:5432/paseo_hub
+      DATABASE_URL: postgres://carniceria:carniceria@postgres:5432/carniceria
       PORT: 3000
     ports:
       - "3000:3000"

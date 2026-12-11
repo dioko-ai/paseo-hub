@@ -39,7 +39,7 @@ export function DetailSheet({
   title: string | undefined;
   description?: string;
   status?: { label: string; tone: StatusTone };
-  /** The record's buttons and links, e.g. "Open in Paseo". */
+  /** The record's buttons and links, e.g. "View run in Carniceria". */
   actions?: ReactNode;
   /** Step to the record above this one in the list; absent at the top. */
   onPrevious?: () => void;

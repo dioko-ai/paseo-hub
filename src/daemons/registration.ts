@@ -221,8 +221,9 @@ async function authenticatedDaemon(
   const credential = bearer(request.headers.get("authorization") ?? undefined);
   if (
     daemon === undefined ||
+    daemon.status !== "active" ||
     credential === undefined ||
-    !matchesVerifier(credential, daemon.credentialVerifier)
+    !matchesDaemonCredential(credential, daemon.credentialVerifier)
   ) {
     return Response.json({ error: "unauthorized" }, { status: 401 });
   }
@@ -234,7 +235,7 @@ function enrollmentPermissions(input: z.infer<typeof enrollmentBody>): string[] 
   return input.scopes?.includes("hub.execution.*") === false ? [] : ["hub.execute"];
 }
 
-function matchesVerifier(value: string, expectedVerifier: string): boolean {
+export function matchesDaemonCredential(value: string, expectedVerifier: string): boolean {
   const actual = Buffer.from(verifier(value));
   const expected = Buffer.from(expectedVerifier);
   return actual.length === expected.length && timingSafeEqual(actual, expected);

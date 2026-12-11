@@ -1,4 +1,4 @@
-import type { AgentConfigApply } from "@getpaseo/protocol/messages";
+import type { AgentConfigApply } from "../daemons/protocol.js";
 import { randomUUID } from "node:crypto";
 import { Client, StreamableHTTPClientTransport } from "@modelcontextprotocol/client";
 import { expect, test } from "vitest";
@@ -12,6 +12,7 @@ import type { DaemonCreateAgentOptions } from "../daemons/protocol.js";
 import { readMcpMessage } from "../test-utils/mcp-response.js";
 
 class TestAgents implements AgentConnection {
+  resume?: NonNullable<AgentConnection["resume"]>;
   readonly agents = new Map<string, AgentSnapshot>();
   readonly deliveries: { agentId: string; text: string }[] = [];
   readonly configurations: { agentId: string; config: AgentConfigApply }[] = [];
@@ -144,8 +145,8 @@ async function fixture(now = Date.now) {
     });
     return {
       executionId,
-      dispatch: () =>
-        sessions.dispatch({
+      dispatch: (owner = sessions) =>
+        owner.dispatch({
           executionId,
           intent,
           connection,
@@ -205,7 +206,7 @@ async function fixture(now = Date.now) {
       handle: (request: Request) => capabilities.handleSession(request, session!.id),
     };
   }
-  return { database, connection, sessions, replies, arrival, execution, call, sessionMcp };
+  return { database, connection, sessions, outputs, replies, arrival, execution, call, sessionMcp };
 }
 
 test("continuations reuse matching integration grants and reject a different scope", async () => {
@@ -241,9 +242,30 @@ test("offers the execution link for Discord sharing when both posting grants are
   await run.dispatch();
 
   expect(f.connection.deliveries[0]?.text).toContain(
-    `When sharing this session in Discord, use [Open in Paseo](https://hub.test/open/executions/${run.executionId}).`,
+    `When sharing this session in Discord, use [View run](https://hub.test/open/executions/${run.executionId}).`,
   );
   expect(f.connection.deliveries[0]?.text).not.toContain("|Open in Paseo>");
+});
+
+test("hydrates a saved legacy continuation with the current callback origin and its original credential", async () => {
+  const f = await fixture();
+  const previous = await f.arrival();
+  const { agentId } = await previous.dispatch();
+  const saved = await f.sessionMcp(previous.executionId);
+  const received: { id: string; options: DaemonCreateAgentOptions }[] = [];
+  f.connection.resume = async (id, options) => {
+    received.push({ id, options });
+  };
+  const current = new AgentSessions(f.database, "secret", "https://carniceria.test", f.outputs);
+  const followup = await f.arrival();
+  expect(await followup.dispatch(current)).toMatchObject({ agentId, action: "continued" });
+  expect(received).toHaveLength(1);
+  expect(received[0]?.id).toBe(agentId);
+  expect(received[0]?.options.mcpServers?.["hub"]).toEqual({
+    ...saved.mcp,
+    url: `https://carniceria.test/agent-sessions/${saved.sessionId}/mcp`,
+  });
+  expect((await f.sessionMcp(previous.executionId)).mcp).toEqual(saved.mcp);
 });
 
 test("a model change reuses the original agent and its session tools", async () => {

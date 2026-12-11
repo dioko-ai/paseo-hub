@@ -142,7 +142,7 @@ export class BrowserSlackSocketFixture {
 }
 
 export const FIXTURE_APP_IDENTITIES: Readonly<Record<Provider, ProviderApplicationIdentity>> = {
-  github: { provider: "github", id: "42", name: "Paseo Hub", ownerLogin: "acme-inc" },
+  github: { provider: "github", id: "42", name: "Carniceria", ownerLogin: "acme-inc" },
   discord: { provider: "discord", id: "900", name: "Paseo" },
   slack: { provider: "slack", id: "browser-slack-app", name: "Paseo" },
   linear: { provider: "linear", id: "browser-linear-client", name: "Paseo" },

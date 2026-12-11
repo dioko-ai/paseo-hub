@@ -410,7 +410,7 @@ test("round-trips unknown daemon providers and advertised settings through form,
     prompt: "Perform the task.",
   });
   await triggers.expectMaterializedSelections("inspect", "deliberate");
-  await triggers.setPaseoVisibility({ background: true, autoArchive: false });
+  await triggers.setExecutionVisibility({ background: true, autoArchive: false });
   await triggers.switchToYaml();
   await triggers.expectYamlContains(
     "model: vendor/first",
@@ -428,15 +428,14 @@ test("round-trips unknown daemon providers and advertised settings through form,
     thinkingOptionId: "deliberate",
     providerOptions: { custom_setting: { limit: 7 } },
   });
-  await test.step("a background run's agent opens straight in Paseo from Activity", async () => {
+  await test.step("Activity displays a background run's rendered prompt and workspace settings", async () => {
     await hub.expectProviderLaunchInBackground(daemon, true);
     const activity = new OrganizationActivity(page);
     await activity.open();
     await activity.openRecord("Runs", "unknown-run");
     await activity.expectRecord("unknown-run");
-    await activity.expectOpensInPaseo(await hub.agentDeepLinkOfLatestRun("unknown-run"));
+    await activity.expectTimelinePrompt("Perform the task.");
     await activity.expectAgentVisibilityNote("This run requested a background workspace");
-    await activity.expectAgentVisibilityNote("If the agent is hidden, turn on Show background");
     await activity.closeRecordWithEscape();
     await triggers.open();
   });

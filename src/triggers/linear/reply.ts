@@ -18,7 +18,7 @@ export function createLinearReplyExecutor(options: { client: LinearApiClient }):
     await options.client.createComment({
       linearOrganizationId: context.linearOrganizationId,
       issueId: context.issueId,
-      body: withExecutionLink(args.content, input.openInPaseoUrl),
+      body: withExecutionLink(args.content, input.executionUrl),
     });
   };
 }

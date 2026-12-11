@@ -202,7 +202,7 @@ function configuration() {
     max_runtime: "1h",
     idle_timeout: "5m",
     agent: { provider: "codex" },
-    prompt: [{ text: "Work from ${{ paseo.context }}" }],
+    prompt: [{ text: "Work from ${{ carniceria.context }}" }],
   };
   return compileHubConfig({
     environments: [{ name: "runner", kind: "daemon", daemon: "runner", cwd: "/repo" }],

@@ -156,7 +156,7 @@ const FIXTURE_STRIPE_SECRET_KEY = "sk_test_e2e_fixture_0000000000000000000000";
 
 async function main(): Promise<void> {
   const publicBaseUrl =
-    process.env["PASEO_HUB_APP_URL"] ?? `http://127.0.0.1:${requiredEnvironment("PORT")}`;
+    process.env["CARNICERIA_APP_URL"] ?? `http://127.0.0.1:${requiredEnvironment("PORT")}`;
   const scenario = readScenario();
   const databaseProfile = requiredEnvironment("PASEO_E2E_DATABASE_PROFILE");
   const { database, runtime: databaseRuntime, locks } = await createBrowserDatabase();
@@ -170,7 +170,7 @@ async function main(): Promise<void> {
     billingCatalog,
     billingClient: billingFixtureClient,
   } = await composeFixtureBilling(database, entitlements.seatUsage);
-  const authSecret = requiredEnvironment("PASEO_HUB_AUTH_SECRET");
+  const authSecret = requiredEnvironment("CARNICERIA_AUTH_SECRET");
   const accountSetupFaults = new BrowserAccountSetupFaults();
   const accountEmails = new BrowserAccountEmails();
   const auth = browserAuthEnabled()
@@ -304,7 +304,7 @@ async function main(): Promise<void> {
     billing,
     ...providers,
     publicBaseUrl,
-    completionTokenSecret: requiredEnvironment("PASEO_HUB_AUTH_SECRET"),
+    completionTokenSecret: requiredEnvironment("CARNICERIA_AUTH_SECRET"),
     async close() {
       await auth?.close();
       await entitlements.close();
@@ -388,7 +388,7 @@ async function requestPortHandoff(): Promise<void> {
 }
 
 async function createBrowserDatabase() {
-  const bundle = await embeddedDatabaseRuntime(requiredEnvironment("PASEO_HUB_DATA_DIR"));
+  const bundle = await embeddedDatabaseRuntime(requiredEnvironment("CARNICERIA_DATA_DIR"));
   try {
     await bundle.runtime.migrate();
     process.stdout.write("database runtime ready: embedded\n");
@@ -437,7 +437,7 @@ async function testServerOptions(): Promise<{
 }> {
   const keyPath = process.env["PASEO_E2E_TLS_KEY"];
   const certPath = process.env["PASEO_E2E_TLS_CERT"];
-  const trustedClientIpHeader = process.env["PASEO_HUB_TRUSTED_CLIENT_IP_HEADER"];
+  const trustedClientIpHeader = process.env["CARNICERIA_TRUSTED_CLIENT_IP_HEADER"];
   const trusted = trustedClientIpHeader === undefined ? {} : { trustedClientIpHeader };
   if (keyPath === undefined && certPath === undefined) return trusted;
   if (keyPath === undefined || certPath === undefined) throw new Error("incomplete test TLS");
@@ -1251,7 +1251,7 @@ async function composeProviderApplications(input: {
       retry: () => providerRuntime.slackDelivery()?.retry() ?? Promise.resolve(),
     },
     inventory,
-    callbackOrigin: (request) => resolveCallbackOrigin(request, process.env["PASEO_HUB_APP_URL"]),
+    callbackOrigin: (request) => resolveCallbackOrigin(request, process.env["CARNICERIA_APP_URL"]),
     beginCandidateConnection: async (request, organizationId, returnRoute, begin) => {
       const organizationSlug = await inventory.organizationSlug(organizationId);
       if (organizationSlug === undefined) throw new Error("organization unavailable");

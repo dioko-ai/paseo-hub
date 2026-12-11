@@ -1,10 +1,10 @@
 display_information:
-  name: Paseo
+  name: Carniceria
 features:
   agent_view:
     agent_description: Runs coding work from Slack mentions.
   bot_user:
-    display_name: Paseo
+    display_name: Carniceria
     always_online: false
 oauth_config:
   redirect_urls:

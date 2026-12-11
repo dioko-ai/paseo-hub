@@ -535,7 +535,7 @@ function installRequest(path: string, requestId: string = randomUUID()): Request
       projectSlug: "project",
       files: [
         {
-          path: ".paseo/hub.yml",
+          path: ".carniceria/hub.yml",
           content: "environments:\n  runner:\n    kind: docker\n    image: paseo/test\nagents: {}",
         },
       ],

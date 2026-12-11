@@ -115,7 +115,7 @@ describe("provider application failure copy", () => {
       ["github", new ProviderApplicationError("network")],
       ["github", new ProviderApplicationError("upstreamUnavailable")],
       ["github", new ProviderApplicationError("configurationConflict")],
-      ["github", new ProviderApplicationError("identityConflict", "Paseo Hub")],
+      ["github", new ProviderApplicationError("identityConflict", "Carniceria")],
       ["github", new ProviderApplicationError("invalidInput")],
       ["github", new ProviderApplicationError("internal")],
       ["github", new ProviderApplicationError("forbidden")],

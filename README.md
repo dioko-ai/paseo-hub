@@ -1,53 +1,37 @@
-<p align="center">
-  <img src="https://paseo.sh/logo.svg" width="64" height="64" alt="Paseo logo">
-</p>
+# Carniceria
 
-<h1 align="center">Paseo Hub</h1>
+Carniceria runs workflows from GitHub, Linear, Slack, Discord, schedules, and manual triggers. Its host daemon runs Codex directly where your code lives.
 
-<p align="center">Run coding agents from GitHub, Linear, Slack, and Discord on your own Paseo daemons.</p>
-
-<p align="center">
-  <a href="https://paseo.sh/docs/hub">Docs</a> ·
-  <a href="https://github.com/getpaseo/paseo">Paseo</a> ·
-  <a href="LICENSE">Apache 2.0</a>
-</p>
-
-> [!WARNING]
-> Paseo Hub is in early development. Expect breaking changes and data loss. [Join the Paseo Discord](https://discord.gg/jz8T2uahpH) to learn more about the project.
-
-Paseo Hub is the self-hosted automation layer for [Paseo](https://paseo.sh). Connect the services where work arrives and run agents on the machines where your development environments already live.
-
-- **Your machines:** Hub dispatches to Paseo daemons on your laptop, devbox, or build server.
+- **Your machines:** Carniceria dispatches to enrolled daemons on your laptop, devbox, or build server.
 - **Your configuration:** Keep triggers, environments, permissions, and prompts in version control.
 - **Your services:** Start agents from GitHub, Linear, Slack, Discord, or manual runs.
 - **One audit trail:** See every event, configuration revision, execution, and result.
 
 ```text
  GitHub ─┐                 ┌─ laptop
- Linear ─┼─ Paseo Hub ────┼─ devbox
+ Linear ─┼─ Carniceria ────┼─ devbox
  Slack  ─┤                 └─ build server
  Discord ┘
 ```
 
 ## Quick start
 
-You need Node.js and [Paseo installed and running](https://paseo.sh/docs).
+Install Node 22 on the web server and Node 22 and Codex on the execution host.
 
 ```sh
-npx @getpaseo/hub
+npx @dioko-ai/carniceria
 ```
 
-Open the local URL printed by Hub. Create the operator account, then follow the browser setup to connect GitHub, Slack, or Discord. Slack Socket Mode works without a public URL.
+Open the local URL and create the operator account. Follow the browser setup to connect GitHub, Slack, or Discord. Slack Socket Mode works without a public URL.
 
-From the repository where agents should work, run:
+On the execution host, enroll the daemon and start it after browser approval.
 
 ```sh
-paseo hub init
+npx --package @dioko-ai/carniceria carniceria-daemon enroll https://carniceria.example.com
+npx --package @dioko-ai/carniceria carniceria-daemon run
 ```
 
-Choose the local Hub URL when prompted. The guided setup connects your daemon, uses the default project created during onboarding, detects the selected app connection, writes a safe starter workflow, validates it, and offers to deploy it.
-
-See the [Hub documentation](https://paseo.sh/docs/hub) for PostgreSQL, Docker, public URLs, environment-managed configuration, and production deployment.
+Create a manual trigger from the Triggers page and watch it in Activity. See the [host installation and cutover guide](docs/daemon-cutover.md) for service setup and migration.
 
 ## Develop locally
 
@@ -58,10 +42,10 @@ npm install
 npm run dev
 ```
 
-Open <http://localhost:3000>. Hub stores the embedded database and its generated authentication secret under `$XDG_DATA_HOME/paseo-hub`, falling back to `~/.local/share/paseo-hub`, and keeps both across restarts. Set `PASEO_HUB_DATA_DIR` to use a different directory, or set `DATABASE_URL` to use PostgreSQL instead:
+Open <http://localhost:3000>. Hub stores the embedded database and its generated authentication secret under `$XDG_DATA_HOME/carniceria`, falling back to `~/.local/share/carniceria`, and keeps both across restarts. Set `CARNICERIA_DATA_DIR` to use a different directory, or set `DATABASE_URL` to use PostgreSQL instead:
 
 ```sh
-DATABASE_URL=postgres://postgres:postgres@localhost:5432/paseo_hub npm run dev
+DATABASE_URL=postgres://postgres:postgres@localhost:5432/carniceria npm run dev
 ```
 
 Embedded mode supports one Hub process per data directory. Docker Compose continues to run Hub with PostgreSQL.
@@ -71,22 +55,22 @@ Embedded mode supports one Hub process per data directory. Docker Compose contin
 You need Docker, Docker Compose, and a public HTTPS URL when connecting external providers.
 
 ```sh
-git clone https://github.com/getpaseo/hub.git
-cd hub
+git clone https://github.com/dioko-ai/carniceria.git
+cd carniceria
 cp .env.example .env
 ```
 
 Set these values in `.env`:
 
 ```dotenv
-PASEO_HUB_APP_URL=https://hub.example.com
-PASEO_BOOTSTRAP_ORGANIZATION=My organization
-PASEO_BOOTSTRAP_OWNER_EMAIL=me@example.com
-PASEO_BOOTSTRAP_OWNER_PASSWORD=replace-with-a-temporary-password
+CARNICERIA_APP_URL=https://hub.example.com
+CARNICERIA_BOOTSTRAP_ORGANIZATION=My organization
+CARNICERIA_BOOTSTRAP_OWNER_EMAIL=me@example.com
+CARNICERIA_BOOTSTRAP_OWNER_PASSWORD=replace-with-a-temporary-password
 ```
 
 Hub generates and stores its authentication secret in the database. Advanced deployments may set
-`PASEO_HUB_AUTH_SECRET` to override it without replacing the stored secret.
+`CARNICERIA_AUTH_SECRET` to override it without replacing the stored secret.
 
 Billing is optional: leave `STRIPE_SECRET_KEY` unset and Hub runs with no billing surface at all. See [docs/billing.md](docs/billing.md).
 
@@ -95,12 +79,12 @@ invitations, signup verification links, and password-reset links through Resend.
 instances require new password accounts to verify their email before sign-in. Without delivery
 configuration, managers retain the existing copy-and-share invitation workflow.
 
-Sign-in with Google or GitHub is optional. Set `PASEO_AUTH_GOOGLE_CLIENT_ID` and
-`PASEO_AUTH_GOOGLE_CLIENT_SECRET`, or `PASEO_AUTH_GITHUB_CLIENT_ID` and
-`PASEO_AUTH_GITHUB_CLIENT_SECRET`, to show that provider's button. Hub refuses to start with only
-half of a pair. Register `<PASEO_HUB_APP_URL>/api/auth/callback/google` or `/github` as the
+Sign-in with Google or GitHub is optional. Set `CARNICERIA_AUTH_GOOGLE_CLIENT_ID` and
+`CARNICERIA_AUTH_GOOGLE_CLIENT_SECRET`, or `CARNICERIA_AUTH_GITHUB_CLIENT_ID` and
+`CARNICERIA_AUTH_GITHUB_CLIENT_SECRET`, to show that provider's button. Hub refuses to start with only
+half of a pair. Register `<CARNICERIA_APP_URL>/api/auth/callback/google` or `/github` as the
 callback. GitHub sign-in needs its own OAuth App, separate from the GitHub App that sends repository
-events. New accounts from a provider follow `PASEO_REGISTRATION_MODE`. A provider sign-in links
+events. New accounts from a provider follow `CARNICERIA_REGISTRATION_MODE`. A provider sign-in links
 to an existing account with the same email only when the provider has verified the address and
 the account has verified it in Hub. Hub accepts Google's verification only for Gmail and Workspace
 addresses.
@@ -111,24 +95,16 @@ Then start Hub and PostgreSQL:
 docker compose up -d
 ```
 
-Open `PASEO_HUB_APP_URL`, sign in with the bootstrap account, and replace its temporary password. Connect a daemon with:
+Open `CARNICERIA_APP_URL`, sign in with the bootstrap account, and replace its temporary password.
+Follow the [daemon installation guide](docs/daemon-cutover.md) on the execution host.
 
-```sh
-paseo hub connect https://hub.example.com
-```
-
-The image is published as `ghcr.io/getpaseo/hub:latest`.
-
-Before your first Fly deploy, copy `fly.example.toml` to `fly.toml` in your Hub checkout.
-Set `app`, `primary_region`, and `PASEO_HUB_APP_URL` to match your Fly app.
-
-See the [self-hosting guide](https://paseo.sh/docs/hub/self-hosting) for production deployment details.
-For Linear setup and workflows, see the public [Linear app](https://paseo.sh/docs/hub/self-hosting/linear-app) and [Linear triggers](https://paseo.sh/docs/hub/triggers/linear) guides.
+The release image is `ghcr.io/dioko-ai/carniceria:latest`. For Fly, copy `fly.example.toml`
+to `fly.toml` and set `app`, `primary_region`, and `CARNICERIA_APP_URL`.
 
 ## Provider options and Hub tools
 
 Workflow steps may pass a JSON-compatible, provider-native `agent.options` object. Hub preserves
-the names and nesting exactly; the selected Paseo provider validates and applies them:
+the names and nesting exactly; the host Codex adapter validates and applies them:
 
 ```yaml
 agent:
@@ -175,7 +151,7 @@ minutes. [Slack Agent sessions](https://docs.slack.dev/ai/agent-sessions/)
 
 Open **Integration tools** in the trigger editor, select an integration, enter channel IDs, and
 choose **Read**, **Post**, or both. The same grants work in any trigger's `run.tools` block in
-`.paseo/triggers/*.yml`:
+`.carniceria/triggers/*.yml`:
 
 ```yaml
 run:

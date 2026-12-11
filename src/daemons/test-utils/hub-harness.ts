@@ -9,12 +9,18 @@ import { createStartHandler, defaultStreamHandler } from "@tanstack/react-start/
 import { createPostgresQueryRuntime } from "../../db/test-utils/runtime.js";
 import { dump } from "js-yaml";
 import { WebSocket, type RawData } from "ws";
+import {
+  DAEMON_ID_HEADER,
+  DAEMON_PROTOCOL_HEADER,
+  DaemonRequestSchema,
+  type DaemonOperation,
+  type DaemonRun,
+} from "../wire.js";
 import { z } from "zod";
 import { createHubApplication, type HubRuntime } from "../../app.js";
 import { createFetchServer } from "../../http/node-server.js";
 import { startApplication, stopApplication } from "../../server/runtime.js";
 import {
-  HubExecutionAgentValidateRequestSchema,
   type HubExecutionControlAction,
   type HubExecutionAgentSnapshot,
 } from "../../hub/protocol.js";
@@ -105,63 +111,6 @@ const LegacyEnrollmentSchema = z.object({
   scopes: z.array(z.string()),
   webSocketUrl: z.string(),
 });
-const ExecutionSessionRequestSchema = z.object({
-  type: z.literal("session"),
-  message: z.discriminatedUnion("type", [
-    HubExecutionAgentValidateRequestSchema,
-    z.object({
-      type: z.literal("create_agent_request"),
-      requestId: z.string(),
-      idempotencyKey: z.string(),
-      config: z
-        .object({
-          provider: z.string(),
-          cwd: z.string(),
-          mcpServers: z.record(z.string(), z.object({ url: z.string() }).passthrough()),
-        })
-        .passthrough(),
-      env: z.record(z.string(), z.string()).optional(),
-      worktree: z.unknown().optional(),
-      background: z.boolean().optional(),
-    }),
-    z.object({
-      type: z.literal("fetch_agent_request"),
-      requestId: z.string(),
-      agentId: z.string(),
-    }),
-    z.object({
-      type: z.literal("workspace.title.set.request"),
-      requestId: z.string(),
-      workspaceId: z.string(),
-      title: z.string().nullable(),
-    }),
-    z.object({
-      type: z.literal("fetch_agents_request"),
-      requestId: z.string(),
-      includeBackground: z.boolean().optional(),
-    }),
-    z.object({ type: z.literal("agent.timeline.set_subscription.request"), requestId: z.string() }),
-    z.object({
-      type: z.literal("send_agent_message_request"),
-      requestId: z.string(),
-      agentId: z.string(),
-      messageId: z.string(),
-      text: z.string(),
-      activeTurnBehavior: z.literal("steer"),
-    }),
-    z.object({
-      type: z.literal("cancel_agent_request"),
-      requestId: z.string(),
-      agentId: z.string(),
-    }),
-    z.object({
-      type: z.literal("archive_workspace_request"),
-      requestId: z.string(),
-      workspaceId: z.string(),
-    }),
-  ]),
-});
-
 export class HubHarness {
   private postgres: StartedPostgreSqlContainer | undefined;
   private database: Database | undefined;
@@ -280,8 +229,10 @@ export class HubHarness {
       throw new Error("Enrollment token was not issued");
     this.connectedDaemon = TestDaemon.create(this.origin);
     const daemon = await this.connectedDaemon.enroll(issued.token, undefined, permissions);
-    await this.connectedDaemon.connect(daemon);
-    await this.observeConnectedPresence(daemon.daemonId);
+    if (permissions.includes("hub.execute")) {
+      await this.connectedDaemon.connect(daemon);
+      await this.observeConnectedPresence(daemon.daemonId);
+    }
     return daemon.daemonId;
   }
 
@@ -879,16 +830,11 @@ export class HubHarness {
   async emitReplacementTurn(agentId: string): Promise<void> {
     await this.requireDaemon().startsTurn(agentId);
   }
-  async completeCurrentTurn(agentId: string, options?: { becomeIdle: boolean }): Promise<void> {
-    await this.requireDaemon().completesTurn(agentId, options);
+  async completeCurrentTurn(agentId: string): Promise<void> {
+    await this.requireDaemon().completesTurn(agentId);
   }
   agentBecomesIdleWhileDisconnected(agentId: string): void {
     this.requireDaemon().changesStatus(agentId, "idle");
-  }
-  async waitForTurnAcknowledgement(executionId: string): Promise<void> {
-    await waitFor(
-      async () => (await this.execution(executionId)).hubActionAcknowledgements.terminalAt !== null,
-    );
   }
   async completeCurrentTurnWithoutFinishTimeline(agentId: string): Promise<void> {
     await this.requireDaemon().completesTurnWithoutFinishTimeline(agentId);
@@ -2167,8 +2113,8 @@ class TestDaemon {
   private socket: WebSocket | undefined;
   private permissions: string[] = [];
   private readonly agents = new Map<string, Record<string, unknown>>();
+  private readonly runs = new Map<string, DaemonRun>();
   private createRequests = 0;
-  private includeBackground = false;
   private readonly controls: HubExecutionControlAction[] = [];
   private readonly pendingControlActions = new Map<
     string,
@@ -2183,7 +2129,7 @@ class TestDaemon {
       action: HubExecutionControlAction;
     }
   >();
-  private pendingCreate: { requestId: string; executionId: string } | undefined;
+  private pendingCreate: { requestId: string; executionId: string; sessionId: string } | undefined;
   private holdAck = false;
   private holdControlAck = false;
   private materializeSpawn = true;
@@ -2290,18 +2236,20 @@ class TestDaemon {
   }
   async connectExisting(): Promise<void> {
     if (!this.webSocketUrl) throw new Error("Daemon has no socket URL");
-    this.includeBackground = false;
     const socket = new WebSocket(this.webSocketUrl, {
       headers: {
         authorization: `Bearer ${this.credential}`,
-        "x-paseo-daemon-id": this.daemonId,
-        "x-paseo-session-protocol": "1",
+        [DAEMON_ID_HEADER]: this.daemonId,
+        [DAEMON_PROTOCOL_HEADER]: "1",
       },
     });
     socket.on("message", (data) => this.receive(data));
     this.socket = socket;
     await new Promise<void>((resolve, reject) => {
-      socket.once("open", resolve);
+      socket.once("open", () => {
+        this.send({ type: "ready" });
+        resolve();
+      });
       socket.once("error", reject);
     });
   }
@@ -2312,7 +2260,8 @@ class TestDaemon {
       const socket = new WebSocket(this.webSocketUrl!, {
         headers: {
           authorization: `Bearer ${secret}`,
-          "x-paseo-daemon-id": this.daemonId,
+          [DAEMON_ID_HEADER]: this.daemonId,
+          [DAEMON_PROTOCOL_HEADER]: "1",
         },
       });
       socket.once("unexpected-response", (_request, response) => {
@@ -2336,6 +2285,7 @@ class TestDaemon {
       webSocketUrl.toString(),
     );
     for (const [agentId, agent] of this.agents) replacement.agents.set(agentId, agent);
+    for (const [executionId, run] of this.runs) replacement.runs.set(executionId, run);
     replacement.controls.push(...this.controls);
     replacement.createRequests = this.createRequests;
     replacement.omitSnapshotOnReconnect = this.omitSnapshotOnReconnect;
@@ -2384,13 +2334,13 @@ class TestDaemon {
   }
   interruptPendingSpawn(): string {
     if (!this.pendingCreate) throw new Error("No pending create request");
-    const agentId = `agent-${this.pendingCreate.executionId}`;
+    const agentId = this.pendingCreate.sessionId;
     this.changesStatus(agentId, "closed");
     return agentId;
   }
   markPendingSpawnInterrupted(status: "closed" | "error"): string {
     if (!this.pendingCreate) throw new Error("No pending create request");
-    const agentId = `agent-${this.pendingCreate.executionId}`;
+    const agentId = this.pendingCreate.sessionId;
     const agent = this.agents.get(agentId);
     if (!agent) throw new Error("Pending agent was not materialized");
     agent["status"] = status;
@@ -2399,22 +2349,9 @@ class TestDaemon {
   async emitEarlyActivity(): Promise<void> {
     if (!this.pendingCreate) throw new Error("No pending create request");
     this.send({
-      type: "agent_stream",
-      payload: {
-        timestamp: new Date().toISOString(),
-        executionId: this.pendingCreate.executionId,
-        agentId: `agent-${this.pendingCreate.executionId}`,
-        event: {
-          type: "timeline",
-          provider: "opencode",
-          item: {
-            type: "assistant_message",
-            text: JSON.stringify({
-              actions: [{ type: "discord.reply", args: { content: "before-ack" } }],
-            }),
-          },
-        },
-      },
+      type: "execution.activity",
+      executionId: this.pendingCreate.executionId,
+      sessionId: this.pendingCreate.sessionId,
     });
     await new Promise((resolve) => setImmediate(resolve));
   }
@@ -2450,16 +2387,9 @@ class TestDaemon {
     const agent = this.agents.get(agentId);
     if (!agent) throw new Error("Unknown agent");
     agent["status"] = status;
-    if (agent["background"] === true && !this.includeBackground) return;
-    this.send({
-      type: "agent_update",
-      payload: {
-        executionId: this.executionId(agentId),
-        agentId,
-        kind: "upsert",
-        agent: { ...agentSnapshot(agentId, status), workspaceId: `workspace-${agentId}` },
-      },
-    });
+    const executionId = this.executionId(agentId);
+    const run = this.updateRun(agentId, executionId, status);
+    this.send({ type: "execution.status", run });
   }
   hasCredential(): boolean {
     return this.credential.length > 0;
@@ -2471,108 +2401,27 @@ class TestDaemon {
     );
   }
   async starts(agentId: string): Promise<void> {
-    this.send({
-      type: "agent_stream",
-      payload: {
-        timestamp: new Date().toISOString(),
-        executionId: this.executionId(agentId),
-        agentId,
-        event: {
-          type: "thread_started",
-          sessionId: "session-1",
-          provider: "opencode",
-        },
-      },
-    });
+    this.changesStatus(agentId, "running");
   }
-  async outputs(agentId: string, content: string): Promise<void> {
+  async outputs(agentId: string, _content: string): Promise<void> {
     this.send({
-      type: "agent_stream",
-      payload: {
-        timestamp: new Date().toISOString(),
-        executionId: this.executionId(agentId),
-        agentId,
-        event: {
-          type: "timeline",
-          provider: "opencode",
-          item: {
-            type: "assistant_message",
-            text: JSON.stringify({
-              actions: [{ type: "discord.reply", args: { content } }],
-            }),
-          },
-        },
-      },
+      type: "execution.activity",
+      executionId: this.executionId(agentId),
+      sessionId: agentId,
     });
     await new Promise((resolve) => setImmediate(resolve));
   }
   async startsTurn(agentId: string): Promise<void> {
-    this.send({
-      type: "agent_stream",
-      payload: {
-        timestamp: new Date().toISOString(),
-        executionId: this.executionId(agentId),
-        agentId,
-        event: { type: "turn_started", provider: "opencode" },
-      },
-    });
-    await new Promise((resolve) => setImmediate(resolve));
+    await this.outputs(agentId, "");
   }
   async failsTurn(agentId: string): Promise<void> {
-    this.send({
-      type: "agent_stream",
-      payload: {
-        timestamp: new Date().toISOString(),
-        executionId: this.executionId(agentId),
-        agentId,
-        event: {
-          type: "turn_failed",
-          provider: "opencode",
-          error: "turn failed",
-        },
-      },
-    });
+    await this.outputs(agentId, "");
   }
-  async completesTurn(agentId: string, options = { becomeIdle: true }): Promise<void> {
-    this.send({
-      type: "agent_stream",
-      payload: {
-        timestamp: new Date().toISOString(),
-        executionId: this.executionId(agentId),
-        agentId,
-        event: {
-          type: "timeline",
-          provider: "opencode",
-          item: {
-            type: "tool_call",
-            callId: `finish-${agentId}`,
-            name: "hub.finish_execution",
-            status: "completed",
-          },
-        },
-      },
-    });
-    this.send({
-      type: "agent_stream",
-      payload: {
-        timestamp: new Date().toISOString(),
-        executionId: this.executionId(agentId),
-        agentId,
-        event: { type: "turn_completed", provider: "opencode" },
-      },
-    });
-    if (options.becomeIdle) this.changesStatus(agentId, "idle");
+  async completesTurn(agentId: string): Promise<void> {
+    this.changesStatus(agentId, "idle");
+    await new Promise((resolve) => setImmediate(resolve));
   }
   async completesTurnWithoutFinishTimeline(agentId: string): Promise<void> {
-    this.send({
-      type: "agent_stream",
-      payload: {
-        timestamp: new Date().toISOString(),
-        executionId: this.executionId(agentId),
-        agentId,
-        event: { type: "turn_completed", provider: "opencode" },
-      },
-    });
     this.changesStatus(agentId, "idle");
   }
   async revoke(): Promise<number> {
@@ -2601,227 +2450,170 @@ class TestDaemon {
     return new Promise((resolve) => this.socket?.once("close", (code) => resolve(code)));
   }
   private receive(data: RawData): void {
-    const value = JSON.parse(readText(data)) as unknown;
-    if (isHubHello(value)) {
-      this.send({
-        type: "status",
-        payload: {
-          status: "server_info",
-          serverId: this.daemonId,
-          permissions: this.permissions,
-          features: {
-            hubAgentRpc: true,
-            agentRequestReceipts: true,
-            backgroundWorkspaces: true,
-          },
-        },
-      });
-      return;
+    const parsed = DaemonRequestSchema.safeParse(JSON.parse(readText(data)));
+    if (!parsed.success) return;
+    const { requestId, operation } = parsed.data;
+    switch (operation.op) {
+      case "catalog.validate":
+        return this.respond(requestId, { valid: true });
+      case "catalog.projects":
+        return this.respond(requestId, []);
+      case "catalog.providers":
+        return this.respond(requestId, {
+          requestId,
+          entries: [],
+          generatedAt: new Date().toISOString(),
+        });
+      case "session.resume":
+      case "session.configure":
+        return this.respond(requestId, null);
+      case "session.restore":
+        return this.respond(requestId, false);
+      case "session.get":
+        return this.respond(requestId, this.snapshot(operation.sessionId));
+      case "execution.status":
+        return this.respond(
+          requestId,
+          this.omitSnapshotOnReconnect ? null : (this.runs.get(operation.executionId) ?? null),
+        );
+      case "execution.timeline":
+        return this.respond(requestId, {
+          status: "expired",
+          events: [],
+          cursor: operation.after,
+          hasMore: false,
+          live: false,
+        });
+      case "execution.dispatch":
+        return this.dispatch(requestId, operation);
+      case "execution.interrupt":
+      case "session.archive":
+        return this.control(requestId, operation);
+      case "session.create":
+        return this.createSession(requestId, operation);
     }
-    const envelope = ExecutionSessionRequestSchema.safeParse(value);
-    if (!envelope.success) return;
-    const request = envelope.data.message;
-    if (request.type === "hub.execution.agent.validate.request") {
-      this.send({
-        type: "hub.execution.agent.validate.response",
-        payload: { requestId: request.requestId, valid: true, issues: [], error: null },
-      });
-      return;
-    }
-    if (request.type === "fetch_agent_request") {
-      this.fetchAgent(request);
-      return;
-    }
-    if (request.type === "workspace.title.set.request") {
-      this.titleWorkspace(request);
-      return;
-    }
-    if (
-      request.type === "fetch_agents_request" ||
-      request.type === "agent.timeline.set_subscription.request"
-    ) {
-      this.subscribe(request);
-      return;
-    }
-    if (request.type === "send_agent_message_request") {
-      const agent = this.agents.get(request.agentId);
-      if (!agent) throw new Error("Unknown agent");
-      agent["prompt"] = request.text;
-      this.send({
-        type: "send_agent_message_response",
-        payload: { requestId: request.requestId, accepted: true },
-      });
-      return;
-    }
-    if (request.type === "cancel_agent_request" || request.type === "archive_workspace_request") {
-      const agentId =
-        request.type === "cancel_agent_request"
-          ? request.agentId
-          : request.workspaceId.slice("workspace-".length);
-      const executionId = this.executionId(agentId);
-      const action = request.type === "cancel_agent_request" ? "interrupt" : "archive";
-      const control = { requestId: request.requestId, executionId, action } as const;
-      this.controls.push(action);
-      this.controlActionsByExecution.set(executionId, action);
-      const pending = this.pendingControlActions.get(executionId);
-      this.pendingControlActions.delete(executionId);
-      pending?.(action);
-      if (this.holdControlAck) this.heldControls.set(executionId, control);
-      else this.acknowledgeControl(control);
-      return;
-    }
+  }
+
+  private dispatch(
+    requestId: string,
+    operation: Extract<DaemonOperation, { op: "execution.dispatch" }>,
+  ) {
+    const { sessionId, executionId, prompt } = operation;
+    const agent = this.agents.get(sessionId);
+    if (!agent) throw new Error("Unknown agent");
+    agent["prompt"] = prompt;
+    agent["executionId"] = executionId;
+    this.respond(
+      requestId,
+      this.runs.get(executionId) ??
+        this.updateRun(sessionId, executionId, readAgentStatus(agent["status"])),
+    );
+  }
+
+  private control(
+    requestId: string,
+    operation: Extract<DaemonOperation, { op: "execution.interrupt" | "session.archive" }>,
+  ) {
+    const executionId = operation.executionId ?? this.executionId(operation.sessionId);
+    const action = operation.op === "execution.interrupt" ? "interrupt" : "archive";
+    const control = { requestId, executionId, action } as const;
+    this.controls.push(action);
+    this.controlActionsByExecution.set(executionId, action);
+    const pending = this.pendingControlActions.get(executionId);
+    this.pendingControlActions.delete(executionId);
+    pending?.(action);
+    if (this.holdControlAck) this.heldControls.set(executionId, control);
+    else this.acknowledgeControl(control);
+  }
+
+  private createSession(
+    requestId: string,
+    operation: Extract<DaemonOperation, { op: "session.create" }>,
+  ) {
     this.createRequests += 1;
-    const executionId = new URL(request.config.mcpServers["hub"]!.url).pathname.split("/")[2]!;
-    const pending = { requestId: request.requestId, executionId };
-    const agentId = `agent-${executionId}`;
-    if (this.materializeSpawn && !this.agents.has(agentId)) {
-      this.agents.set(agentId, {
-        ...request.config,
-        modeId: request.config["modeId"],
-        env: request.env,
-        worktree: request.worktree,
-        background: request.background,
+    const { options, sessionId } = operation;
+    const executionId = new URL(options.mcpServers?.["hub"]?.url ?? "").pathname.split("/")[2]!;
+    if (this.materializeSpawn && !this.agents.has(sessionId)) {
+      this.agents.set(sessionId, {
+        ...options,
+        modeId: options.mode,
         executionId,
         status: "running",
       });
     }
     this.resolveSpawn();
+    const pending = { requestId, executionId, sessionId };
     if (this.holdAck) this.pendingCreate = pending;
     else this.acknowledge(pending);
   }
 
-  private subscribe(request: {
-    type: "fetch_agents_request" | "agent.timeline.set_subscription.request";
-    requestId: string;
-    includeBackground?: boolean | undefined;
-  }): void {
-    if (request.type === "fetch_agents_request")
-      this.includeBackground = request.includeBackground === true;
-    this.send({
-      type:
-        request.type === "fetch_agents_request"
-          ? "fetch_agents_response"
-          : "agent.timeline.set_subscription.response",
-      payload: { requestId: request.requestId },
-    });
+  private snapshot(sessionId: string) {
+    return {
+      id: sessionId,
+      workspaceId: sessionId,
+      status: readAgentStatus(this.agents.get(sessionId)?.["status"]),
+    };
   }
 
-  private fetchAgent(request: { requestId: string; agentId: string }): void {
-    const agent = this.agents.get(request.agentId);
-    this.send({
-      type: "fetch_agent_response",
-      payload: {
-        requestId: request.requestId,
-        agent: agent
-          ? {
-              ...agentSnapshot(request.agentId, readAgentStatus(agent["status"])),
-              workspaceId: `workspace-${request.agentId}`,
-            }
-          : null,
-      },
-    });
+  private updateRun(
+    sessionId: string,
+    executionId: string,
+    status: HubExecutionAgentSnapshot["status"],
+  ): DaemonRun {
+    const prior = this.runs.get(executionId);
+    const timestamp = new Date(
+      Math.max(Date.now(), Date.parse(prior?.updatedAt ?? "") + 1 || 0),
+    ).toISOString();
+    const statuses = {
+      idle: "completed",
+      error: "failed",
+      closed: "interrupted",
+      initializing: "submitting",
+      running: "running",
+    } as const;
+    const run: DaemonRun = {
+      executionId,
+      sessionId,
+      status: statuses[status],
+      threadId: sessionId,
+      turnId: executionId,
+      error: null,
+      startedAt: prior?.startedAt ?? timestamp,
+      updatedAt: timestamp,
+    };
+    this.runs.set(executionId, run);
+    return run;
   }
 
-  private titleWorkspace(request: {
-    requestId: string;
-    workspaceId: string;
-    title: string | null;
-  }): void {
-    const agent = this.agents.get(request.workspaceId.slice("workspace-".length));
-    if (agent) agent["workspaceTitle"] = request.title;
-    this.send({
-      type: "workspace.title.set.response",
-      payload: {
-        requestId: request.requestId,
-        workspaceId: request.workspaceId,
-        accepted: true,
-        title: request.title,
-        error: null,
-      },
-    });
-  }
-
-  private acknowledge(pending: { requestId: string; executionId: string }): void {
-    const error = this.nextCreateError;
-    this.nextCreateError = undefined;
-    if (error !== undefined) {
+  private acknowledge(pending: { requestId: string; sessionId: string }): void {
+    if (this.nextCreateError !== undefined) {
       this.send({
-        type: "status",
-        payload: {
-          status: "agent_create_failed",
-          requestId: pending.requestId,
-          error,
-        },
-      });
-      this.pendingCreate = undefined;
-      return;
-    }
-    const agentId = `agent-${pending.executionId}`;
-    const status = readAgentStatus(this.agents.get(agentId)?.["status"]);
-    this.send({
-      type: "status",
-      payload: {
-        status: "agent_created",
+        type: "response",
         requestId: pending.requestId,
-        agentId,
-        agent: { ...agentSnapshot(agentId, status), workspaceId: `workspace-${agentId}` },
-      },
-    });
+        result: { ok: false, code: "invalid_configuration" },
+      });
+      this.nextCreateError = undefined;
+    } else {
+      this.respond(pending.requestId, this.snapshot(pending.sessionId));
+    }
     this.pendingCreate = undefined;
   }
-  private acknowledgeControl(request: {
-    requestId: string;
-    executionId: string;
-    action: HubExecutionControlAction;
-  }): void {
-    this.send({
-      type: request.action === "archive" ? "archive_workspace_response" : "cancel_agent_response",
-      payload: { requestId: request.requestId, error: null },
-    });
+
+  private acknowledgeControl(request: { requestId: string }): void {
+    this.respond(request.requestId, null);
+  }
+
+  private respond(requestId: string, value: unknown): void {
+    this.send({ type: "response", requestId, result: { ok: true, value } });
   }
   private executionId(agentId: string): string {
     const value = this.agents.get(agentId)?.["executionId"];
     if (typeof value !== "string") throw new Error("Unknown agent");
     return value;
   }
-  private send(value: unknown): void {
-    this.socket?.send(JSON.stringify({ type: "session", message: value }));
+  private send(value: Record<string, unknown>): void {
+    this.socket?.send(JSON.stringify({ v: 1, ...value }));
   }
-}
-
-function isHubHello(value: unknown): boolean {
-  return typeof value === "object" && value !== null && "type" in value && value.type === "hello";
-}
-
-function agentSnapshot(
-  agentId: string,
-  status: HubExecutionAgentSnapshot["status"],
-): HubExecutionAgentSnapshot {
-  const timestamp = "2026-01-01T00:00:00.000Z";
-  return {
-    id: agentId,
-    provider: "opencode",
-    cwd: "/workspace",
-    model: null,
-    createdAt: timestamp,
-    updatedAt: timestamp,
-    lastUserMessageAt: null,
-    status,
-    capabilities: {
-      supportsStreaming: true,
-      supportsSessionPersistence: true,
-      supportsDynamicModes: true,
-      supportsMcpServers: true,
-      supportsReasoningStream: true,
-      supportsToolInvocations: true,
-    },
-    currentModeId: null,
-    availableModes: [],
-    pendingPermissions: [],
-    persistence: null,
-    title: null,
-    labels: {},
-  };
 }
 
 function readAgentStatus(value: unknown): HubExecutionAgentSnapshot["status"] {

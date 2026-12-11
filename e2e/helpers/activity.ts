@@ -169,11 +169,10 @@ export class OrganizationActivity {
     await expect(this.record().getByRole("heading", { name: title })).toBeVisible();
   }
 
-  /** Open in Paseo goes to the agent itself, not through Hub's page for links shared elsewhere. */
-  async expectOpensInPaseo(deepLink: string) {
-    await expect(this.record().getByRole("link", { name: "Open in Paseo" })).toHaveAttribute(
-      "href",
-      deepLink,
+  async expectTimelinePrompt(prompt: string) {
+    await expect(this.record().getByRole("heading", { name: "Timeline" })).toBeVisible();
+    await expect(this.record().getByRole("textbox", { name: "Rendered prompt" })).toHaveText(
+      prompt,
     );
   }
 

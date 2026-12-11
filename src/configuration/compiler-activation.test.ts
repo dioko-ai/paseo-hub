@@ -129,7 +129,7 @@ describe("compiled workflow activation", () => {
           ],
           triggers: [
             {
-              ...triggerConfiguration("dynamic", "${{ paseo.inputs.runner }}"),
+              ...triggerConfiguration("dynamic", "${{ carniceria.inputs.runner }}"),
               inputs: { runner: { type: "string", choices: ["runner", "docker"] } },
             },
           ],

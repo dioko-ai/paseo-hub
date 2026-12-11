@@ -5,7 +5,7 @@ import { ORGANIZATION_ROLES } from "./organization-contract.js";
 import { capabilitiesFor } from "./organization-policy.js";
 import type { OperationAuthorizationResult } from "./api-keys.js";
 
-export const CLI_CREDENTIAL_PREFIX = "paseo_cli_";
+export const CLI_CREDENTIAL_PREFIX = "carniceria_cli_";
 const CLI_CREDENTIAL_PREFIX_LENGTH = 12;
 const credentialRoles = ORGANIZATION_ROLES.filter((role) => capabilitiesFor(role).manageResources);
 
@@ -123,12 +123,9 @@ interface CliCredentialSummaryRow extends QueryRow {
 }
 
 export function cliCredentialParts(token: string): { prefix: string; verifier: string } {
-  const separator = CLI_CREDENTIAL_PREFIX.length + CLI_CREDENTIAL_PREFIX_LENGTH;
-  if (token[separator] !== "_") throw new Error("CLI credential has no secret separator");
-  return {
-    prefix: token.slice(0, separator),
-    verifier: hashSecret(token),
-  };
+  const parsed = parseCliCredential(token);
+  if (!parsed) throw new Error("Invalid CLI credential");
+  return { prefix: parsed.prefix, verifier: hashSecret(token) };
 }
 
 function bearerToken(value: string | null): string | undefined {
@@ -140,7 +137,7 @@ function bearerToken(value: string | null): string | undefined {
 function parseCliCredential(token: string): { prefix: string; token: string } | undefined {
   const match = token.match(
     new RegExp(
-      `^(${CLI_CREDENTIAL_PREFIX}[A-Za-z0-9_-]{${CLI_CREDENTIAL_PREFIX_LENGTH}})_(.+)$`,
+      `^((?:${CLI_CREDENTIAL_PREFIX}|paseo_cli_)[A-Za-z0-9_-]{${CLI_CREDENTIAL_PREFIX_LENGTH}})_(.+)$`,
       "u",
     ),
   );

@@ -6,15 +6,15 @@ import { compileHubBundle, type HubBundleFile } from "./bundle.js";
 
 const exampleRoot = "examples/single-repo-team-bot";
 const exampleFiles = [
-  ".paseo/hub.yml",
-  ".paseo/workflows/discord.yml",
-  ".paseo/workflows/github.yml",
-  ".paseo/workflows/slack.yml",
-  ".paseo/workflows/partials/classifier.md",
-  ".paseo/workflows/partials/github-progress.md",
-  ".paseo/workflows/partials/progress.md",
-  ".paseo/workflows/partials/safety.md",
-  ".paseo/workflows/partials/worker.md",
+  ".carniceria/hub.yml",
+  ".carniceria/workflows/discord.yml",
+  ".carniceria/workflows/github.yml",
+  ".carniceria/workflows/slack.yml",
+  ".carniceria/workflows/partials/classifier.md",
+  ".carniceria/workflows/partials/github-progress.md",
+  ".carniceria/workflows/partials/progress.md",
+  ".carniceria/workflows/partials/safety.md",
+  ".carniceria/workflows/partials/worker.md",
 ] as const;
 
 describe("public Hub examples", () => {

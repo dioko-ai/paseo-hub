@@ -28,6 +28,11 @@ export interface ActivityStore {
   ): Promise<UnmatchedEventDetail | undefined>;
   /** The run an agent execution belongs to, for links that only know the execution. */
   findRunIdForExecution(executionId: string): Promise<string | undefined>;
+  findRunExecutionHost(
+    organizationId: string,
+    runId: string,
+    executionId: string,
+  ): Promise<{ daemonId: string | null } | undefined>;
   /**
    * Runs since `since`, counted exactly and in the same terms the Runs list filters by, so a
    * figure and the list it links to always agree.
@@ -124,15 +129,14 @@ export interface ActivityFilterOptions {
   daemons: { id: string; slug: string }[];
 }
 
-/** Stored JSON as far as the drawer will show it. */
-export interface JsonPreview {
-  /** Indented JSON, cut at `PAYLOAD_PREVIEW_CHARACTERS`. */
+/** Stored text, cut at `PAYLOAD_PREVIEW_CHARACTERS` for the drawer. */
+export interface TextPreview {
   text: string;
   truncated: boolean;
 }
 
 /** A receipt's payload as far as the drawer will show it. */
-export interface PayloadPreview extends JsonPreview {
+export interface PayloadPreview extends TextPreview {
   /** Size of the stored JSON. */
   bytes: number;
 }
@@ -160,7 +164,7 @@ export interface ActivityStep {
   startedAt: Date | null;
   completedAt: Date | null;
   /** What the step reported, or null when it reported nothing. */
-  output: JsonPreview | null;
+  output: TextPreview | null;
   execution: {
     id: string;
     daemon: { id: string; slug: string } | null;
@@ -168,11 +172,11 @@ export interface ActivityStep {
     /** The daemon's id for the agent; present once the agent exists and can be opened. */
     daemonAgentId: string | null;
     sessionAction: string | null;
-    /** The `paseo://` link that opens the agent in the Paseo app, once it can be opened. */
-    deepLink: string | null;
-    /** The agent ran as a background agent, hidden from Paseo until Show background is on. */
+    /** The rendered launch input, available even if the host has no conversation history. */
+    prompt: TextPreview | null;
+    /** The run requested a background agent. */
     background: boolean;
-    /** The agent is archived in Paseo once the run finishes. */
+    /** The run requested automatic archival when the execution finishes. */
     autoArchive: boolean;
   } | null;
 }

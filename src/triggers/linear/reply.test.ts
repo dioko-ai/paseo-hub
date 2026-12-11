@@ -8,7 +8,7 @@ describe("Linear reply output", () => {
     "posts the workflow outcome onto its triggering issue (already linked: %s)",
     async (alreadyLinked) => {
       const url = "https://hub.example/open/executions/00000000-0000-4000-8000-000000000001";
-      const link = `[Open in Paseo](${url})`;
+      const link = `[View run in Carniceria](${url})`;
       const content = alreadyLinked
         ? "Existing: " + link
         : "Draft PR: https://github.com/acme/repo/pull/42";
@@ -18,7 +18,7 @@ describe("Linear reply output", () => {
         agentExecutionId: "execution-1",
         toolType: "linear.reply",
         args: { content },
-        openInPaseoUrl: url,
+        executionUrl: url,
         outputContext: {
           provider: "linear",
           linearOrganizationId: "linear-org",

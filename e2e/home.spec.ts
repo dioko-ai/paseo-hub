@@ -33,7 +33,7 @@ test("walks a hosted organization from sign-in to its first run", async ({ hub, 
     await home.expectProgress("0 of 3");
     await home.expectCurrentStep("Connect a daemon");
     await expect(home.command("Connect a daemon")).toHaveText(
-      `paseo hub login ${hub.primaryApplication().origin}`,
+      `carniceria-daemon enroll ${hub.primaryApplication().origin}`,
     );
     await home.expectStep("Create a trigger", "to do");
     await home.expectStep("Run it", "to do");
@@ -57,9 +57,7 @@ test("walks a hosted organization from sign-in to its first run", async ({ hub, 
     await home.reload();
     await home.expectStep("Connect a daemon", "needs attention");
     await home.expectStepText("Connect a daemon", "laptop cannot run agents yet");
-    await expect(home.command("Connect a daemon")).toHaveText(
-      "paseo hub permissions grant hub.execute",
-    );
+    await expect(home.command("Connect a daemon")).toHaveText("carniceria-daemon grant-execution");
     await home.capture(`${SHOTS}/02-cannot-run.png`);
   });
 

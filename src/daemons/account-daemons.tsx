@@ -45,9 +45,9 @@ const DAEMON_COLUMNS: readonly DataColumn[] = [
   { header: "", align: "end" },
 ];
 const DAEMONS_DESCRIPTION = "Stable daemon identities registered to this organization";
-const DAEMON_DOCS_URL = "https://paseo.sh/docs/hub/daemons";
+const DAEMON_DOCS_URL = "https://github.com/dioko-ai/carniceria/blob/main/docs/daemon-cutover.md";
 /**
- * A list with no connected daemon is waiting on a terminal, not on the reader: `paseo hub login`
+ * A list with no connected daemon is waiting on a terminal, not on the reader: `carniceria-daemon enroll`
  * finishes in the browser and the daemon enrolls and connects a moment later. Offline and revoked
  * rows are not a daemon to run on, so the list looks again until one connects.
  */
@@ -55,7 +55,7 @@ const WAITING_POLL_MS = 3_000;
 const DAEMONS_EMPTY = {
   title: "No daemons connected",
   description:
-    "Hub runs your workflows on machines you own. Log in from the machine where your code lives and the CLI offers to connect it",
+    "Hub runs your workflows on machines you own. Enroll and start the daemon on the machine where your code lives",
   action: <ConnectDaemonHint />,
 } as const;
 

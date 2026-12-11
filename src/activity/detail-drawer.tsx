@@ -1,7 +1,6 @@
 /* oxlint-disable eslint-plugin-react-perf/jsx-no-new-function-as-prop, eslint-plugin-react-perf/jsx-no-new-object-as-prop, eslint-plugin-react-perf/jsx-no-new-array-as-prop, eslint-plugin-react-perf/jsx-no-jsx-as-prop -- the drawer binds one record; its actions, status, and step pills are that record's own slots */
 import { Link } from "@tanstack/react-router";
 import { useServerFn } from "@tanstack/react-start";
-import { ExternalLink } from "lucide-react";
 import { useState } from "react";
 import { Card, CardSkeleton } from "../components/app/card.js";
 import { CodeBlock, CopyPageLink } from "../components/app/copy-field.js";
@@ -32,13 +31,13 @@ import {
   resourceLabel,
   runSession,
   runStatusTone,
-  sessionLink,
   sessionVisibility,
   stepStatusTone,
   type DropReasonNextStep,
 } from "./presentation.js";
 import { activityProviderLabel, type ActivitySearch } from "./query-contract.js";
-import type { JsonPreview } from "./store.js";
+import type { TextPreview } from "./store.js";
+import { RunTimeline } from "./timeline.js";
 
 /**
  * The record open beside the Activity list: a run with its steps, prompt, and payload, or an
@@ -66,6 +65,8 @@ export function ActivityDetail({
   const record = useSnapshotQuery({
     queryKey: ["activity-record", organizationSlug, kind, id],
     queryFn: () => load({ data: { organizationSlug, kind, id } }),
+    refetchInterval: (current) =>
+      current?.kind === "run" && current.run.status === "running" ? 3_000 : false,
   });
   const { previous, next } = neighbours;
   const stepping = {
@@ -134,7 +135,7 @@ function RecordSheet({
         status={{ label: statusLabel(run.status), tone: runStatusTone(run.status) }}
         actions={<RunActions run={run} organizationSlug={organizationSlug} />}
       >
-        <RunBody run={run} />
+        <RunBody key={run.id} run={run} organizationSlug={organizationSlug} />
       </DetailSheet>
     );
   }
@@ -167,16 +168,8 @@ function RunActions({
   run: ActivityRunDetailView;
   organizationSlug: string;
 }) {
-  const execution = runSession(run.steps);
   return (
     <>
-      {execution === undefined ? null : (
-        <Button asChild size="sm">
-          <a href={sessionLink(execution)}>
-            <ExternalLink aria-hidden="true" /> Open in Paseo
-          </a>
-        </Button>
-      )}
       {run.triggerId === null ? null : (
         <Button asChild size="sm" variant="outline">
           <Link
@@ -198,7 +191,13 @@ const FAILURE_TITLES: Readonly<Record<string, string>> = {
   rejected: "Run rejected",
 };
 
-function RunBody({ run }: { run: ActivityRunDetailView }) {
+function RunBody({
+  run,
+  organizationSlug,
+}: {
+  run: ActivityRunDetailView;
+  organizationSlug: string;
+}) {
   const failure = FAILURE_TITLES[run.status];
   const session = runSession(run.steps);
   const visibility = session === undefined ? undefined : sessionVisibility(session);
@@ -280,6 +279,14 @@ function RunBody({ run }: { run: ActivityRunDetailView }) {
               ))}
             </RecordList>
           </Card>
+        </Section>
+      )}
+      <Section title="Trigger prompt">
+        <CodeBlock label="Trigger prompt">{run.prompt === "" ? "No prompt" : run.prompt}</CodeBlock>
+      </Section>
+      <RunTimeline organizationSlug={organizationSlug} run={run} />
+      {run.steps.some((step) => step.output !== null) ? (
+        <Section title="Workflow output">
           {run.steps.map((step) =>
             step.output === null ? null : (
               <JsonDisclosure
@@ -291,10 +298,7 @@ function RunBody({ run }: { run: ActivityRunDetailView }) {
             ),
           )}
         </Section>
-      )}
-      <Section title="Prompt">
-        <CodeBlock label="Prompt">{run.prompt === "" ? "No prompt" : run.prompt}</CodeBlock>
-      </Section>
+      ) : null}
       <Section>
         <Payload payload={run.payload} />
       </Section>
@@ -411,7 +415,7 @@ function JsonDisclosure({
 }: {
   id: string;
   title: string;
-  preview: JsonPreview;
+  preview: TextPreview;
   size?: string;
 }) {
   const [open, setOpen] = useState(false);

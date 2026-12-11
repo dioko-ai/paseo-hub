@@ -128,8 +128,8 @@ test("only non-secret identifiers can be echoed back into the form", () => {
 
 test("identity lines name the app the operator created", () => {
   assert.equal(
-    identityLabel({ provider: "github", id: "42", name: "Paseo Hub", ownerLogin: "acme-inc" }),
-    "Paseo Hub · owned by acme-inc",
+    identityLabel({ provider: "github", id: "42", name: "Carniceria", ownerLogin: "acme-inc" }),
+    "Carniceria · owned by acme-inc",
   );
   assert.equal(
     identityLabel({ provider: "discord", id: "900", name: "Paseo" }),

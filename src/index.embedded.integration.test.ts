@@ -11,15 +11,15 @@ import { assertOneFailure, FailureLogStream } from "./test-utils/failure-logs.js
 
 const ENVIRONMENT_NAMES = [
   "DATABASE_URL",
-  "PASEO_HUB_DATA_DIR",
+  "CARNICERIA_DATA_DIR",
   "XDG_DATA_HOME",
-  "PASEO_HUB_AUTH_SECRET",
-  "PASEO_HUB_APP_URL",
-  "PASEO_REGISTRATION_MODE",
-  "PASEO_ORGANIZATION_CREATION",
-  "PASEO_BOOTSTRAP_ORGANIZATION",
-  "PASEO_BOOTSTRAP_OWNER_EMAIL",
-  "PASEO_BOOTSTRAP_OWNER_PASSWORD",
+  "CARNICERIA_AUTH_SECRET",
+  "CARNICERIA_APP_URL",
+  "CARNICERIA_REGISTRATION_MODE",
+  "CARNICERIA_ORGANIZATION_CREATION",
+  "CARNICERIA_BOOTSTRAP_ORGANIZATION",
+  "CARNICERIA_BOOTSTRAP_OWNER_EMAIL",
+  "CARNICERIA_BOOTSTRAP_OWNER_PASSWORD",
 ] as const;
 
 const APP_URL = "http://localhost:3000";
@@ -33,14 +33,14 @@ beforeEach(async () => {
   process.chdir(root);
   previousEnvironment = new Map(ENVIRONMENT_NAMES.map((name) => [name, process.env[name]]));
   delete process.env["DATABASE_URL"];
-  process.env["PASEO_HUB_DATA_DIR"] = join(root, "database");
-  delete process.env["PASEO_HUB_AUTH_SECRET"];
-  delete process.env["PASEO_HUB_APP_URL"];
-  process.env["PASEO_REGISTRATION_MODE"] = "invite_only";
-  process.env["PASEO_ORGANIZATION_CREATION"] = "disabled";
-  process.env["PASEO_BOOTSTRAP_ORGANIZATION"] = "Embedded owner";
-  process.env["PASEO_BOOTSTRAP_OWNER_EMAIL"] = "owner@embedded.test";
-  process.env["PASEO_BOOTSTRAP_OWNER_PASSWORD"] = "embedded-owner-password";
+  process.env["CARNICERIA_DATA_DIR"] = join(root, "database");
+  delete process.env["CARNICERIA_AUTH_SECRET"];
+  delete process.env["CARNICERIA_APP_URL"];
+  process.env["CARNICERIA_REGISTRATION_MODE"] = "invite_only";
+  process.env["CARNICERIA_ORGANIZATION_CREATION"] = "disabled";
+  process.env["CARNICERIA_BOOTSTRAP_ORGANIZATION"] = "Embedded owner";
+  process.env["CARNICERIA_BOOTSTRAP_OWNER_EMAIL"] = "owner@embedded.test";
+  process.env["CARNICERIA_BOOTSTRAP_OWNER_PASSWORD"] = "embedded-owner-password";
 });
 
 afterEach(async () => {
@@ -51,28 +51,28 @@ afterEach(async () => {
 });
 
 it("opens first-run setup when nothing is configured and no data exists", async () => {
-  delete process.env["PASEO_BOOTSTRAP_ORGANIZATION"];
-  delete process.env["PASEO_BOOTSTRAP_OWNER_EMAIL"];
-  delete process.env["PASEO_BOOTSTRAP_OWNER_PASSWORD"];
+  delete process.env["CARNICERIA_BOOTSTRAP_ORGANIZATION"];
+  delete process.env["CARNICERIA_BOOTSTRAP_OWNER_EMAIL"];
+  delete process.env["CARNICERIA_BOOTSTRAP_OWNER_PASSWORD"];
 
   const runtime = await startProductionRuntime();
-  const state = await runtime.browserAccount!(new Request(`${APP_URL}/api/auth/paseo/state`));
+  const state = await runtime.browserAccount!(new Request(`${APP_URL}/api/auth/carniceria/state`));
 
   assert.equal(state.status, 200);
   assert.deepEqual(await state.json(), { status: "instanceSetupRequired" });
 });
 
 it("ignores dotenv files during production startup", async () => {
-  delete process.env["PASEO_BOOTSTRAP_ORGANIZATION"];
-  delete process.env["PASEO_BOOTSTRAP_OWNER_EMAIL"];
-  delete process.env["PASEO_BOOTSTRAP_OWNER_PASSWORD"];
+  delete process.env["CARNICERIA_BOOTSTRAP_ORGANIZATION"];
+  delete process.env["CARNICERIA_BOOTSTRAP_OWNER_EMAIL"];
+  delete process.env["CARNICERIA_BOOTSTRAP_OWNER_PASSWORD"];
   await writeFile(
     join(root, ".env"),
     "DATABASE_URL=postgres://dotenv-must-not-load.invalid/paseo_hub\n",
   );
 
   const runtime = await startProductionRuntime();
-  const state = await runtime.browserAccount!(new Request(`${APP_URL}/api/auth/paseo/state`));
+  const state = await runtime.browserAccount!(new Request(`${APP_URL}/api/auth/carniceria/state`));
 
   assert.equal(state.status, 200);
   assert.deepEqual(await state.json(), { status: "instanceSetupRequired" });
@@ -83,7 +83,7 @@ it("logs an embedded database startup failure exactly once", async () => {
   const stream = new FailureLogStream();
   const blockedPath = join(root, canary);
   await writeFile(blockedPath, "not a directory");
-  process.env["PASEO_HUB_DATA_DIR"] = blockedPath;
+  process.env["CARNICERIA_DATA_DIR"] = blockedPath;
 
   await assert.rejects(() =>
     runWithFailureTracking(() => startProductionRuntime(), createLogger(stream)),
@@ -99,7 +99,7 @@ it("logs an embedded database startup failure exactly once", async () => {
 it("logs why startup is refused when another Hub holds the embedded data directory", async () => {
   const canary = "held-data-directory-7c19";
   const dataDirectory = join(root, canary);
-  process.env["PASEO_HUB_DATA_DIR"] = dataDirectory;
+  process.env["CARNICERIA_DATA_DIR"] = dataDirectory;
   const holder = await embeddedDatabaseRuntime(dataDirectory);
   const stream = new FailureLogStream();
 
@@ -118,15 +118,15 @@ it("logs why startup is refused when another Hub holds the embedded data directo
   });
   assert.match(
     JSON.stringify(record["err"]),
-    /already in use by another Paseo Hub process\. Embedded mode supports one process per data directory/,
+    /already in use by another Carniceria process\. Embedded mode supports one process per data directory/,
   );
 });
 
 it("keeps an interactive claim across a restart and then shows ordinary sign-in", async () => {
-  delete process.env["PASEO_BOOTSTRAP_ORGANIZATION"];
-  delete process.env["PASEO_BOOTSTRAP_OWNER_EMAIL"];
-  delete process.env["PASEO_BOOTSTRAP_OWNER_PASSWORD"];
-  process.env["PASEO_HUB_APP_URL"] = APP_URL;
+  delete process.env["CARNICERIA_BOOTSTRAP_ORGANIZATION"];
+  delete process.env["CARNICERIA_BOOTSTRAP_OWNER_EMAIL"];
+  delete process.env["CARNICERIA_BOOTSTRAP_OWNER_PASSWORD"];
+  process.env["CARNICERIA_APP_URL"] = APP_URL;
   const operator = {
     email: "restart-operator@example.test",
     password: "restart-operator-password",
@@ -141,7 +141,9 @@ it("keeps an interactive claim across a restart and then shows ordinary sign-in"
   // A new process against the same embedded storage: setup is over, and the chosen password
   // still signs the operator in without a temporary-password gate.
   const restarted = await startProductionRuntime();
-  const state = await restarted.browserAccount!(new Request(`${APP_URL}/api/auth/paseo/state`));
+  const state = await restarted.browserAccount!(
+    new Request(`${APP_URL}/api/auth/carniceria/state`),
+  );
   assert.deepEqual(await state.json(), {
     status: "signedOut",
     registration: "invite_only",
@@ -154,7 +156,7 @@ it("keeps an interactive claim across a restart and then shows ordinary sign-in"
 });
 
 it("releases embedded storage when runtime configuration is invalid", async () => {
-  process.env["PASEO_HUB_APP_URL"] = "not a URL";
+  process.env["CARNICERIA_APP_URL"] = "not a URL";
 
   await assert.rejects(() => startProductionRuntime(), TypeError);
 
@@ -162,12 +164,12 @@ it("releases embedded storage when runtime configuration is invalid", async () =
 });
 
 it("releases embedded storage when auth initialization fails", async () => {
-  const bundle = await embeddedDatabaseRuntime(process.env["PASEO_HUB_DATA_DIR"]!);
+  const bundle = await embeddedDatabaseRuntime(process.env["CARNICERIA_DATA_DIR"]!);
   await bundle.runtime.migrate();
   await bundle.runtime.query(
     `insert into "user" (id, name, email, email_verified)
      values ('existing-user', 'Existing user', $1, true)`,
-    [process.env["PASEO_BOOTSTRAP_OWNER_EMAIL"]!],
+    [process.env["CARNICERIA_BOOTSTRAP_OWNER_EMAIL"]!],
   );
   await bundle.runtime.close();
 
@@ -190,7 +192,7 @@ it("selects embedded storage without DATABASE_URL and preserves it across restar
   await startProductionRuntime();
   await stopProductionRuntime();
 
-  const bundle = await embeddedDatabaseRuntime(process.env["PASEO_HUB_DATA_DIR"]!);
+  const bundle = await embeddedDatabaseRuntime(process.env["CARNICERIA_DATA_DIR"]!);
   const result = await bundle.runtime.query<{
     organizations: number;
     bootstraps: number;
@@ -215,13 +217,13 @@ it("selects embedded storage without DATABASE_URL and preserves it across restar
 
 it("selects the XDG data directory when no explicit data directory is configured", async () => {
   const dataHome = join(root, "xdg-data");
-  delete process.env["PASEO_HUB_DATA_DIR"];
+  delete process.env["CARNICERIA_DATA_DIR"];
   process.env["XDG_DATA_HOME"] = dataHome;
 
   await startProductionRuntime();
   await stopProductionRuntime();
 
-  const bundle = await embeddedDatabaseRuntime(join(dataHome, "paseo-hub"));
+  const bundle = await embeddedDatabaseRuntime(join(dataHome, "carniceria"));
   const result = await bundle.runtime.query<{ runtime_configurations: number }>(
     `select count(*)::integer as runtime_configurations from runtime_configuration`,
   );
@@ -231,7 +233,7 @@ it("selects the XDG data directory when no explicit data directory is configured
 });
 
 async function storedAuthSecret(): Promise<string> {
-  const bundle = await embeddedDatabaseRuntime(process.env["PASEO_HUB_DATA_DIR"]!);
+  const bundle = await embeddedDatabaseRuntime(process.env["CARNICERIA_DATA_DIR"]!);
   const result = await bundle.runtime.query<{ auth_secret: string }>(
     `select auth_secret from runtime_configuration`,
   );
@@ -242,7 +244,7 @@ async function storedAuthSecret(): Promise<string> {
 }
 
 async function reopenEmbeddedStorage(): Promise<void> {
-  const bundle = await embeddedDatabaseRuntime(process.env["PASEO_HUB_DATA_DIR"]!);
+  const bundle = await embeddedDatabaseRuntime(process.env["CARNICERIA_DATA_DIR"]!);
   await bundle.runtime.migrate();
   await bundle.runtime.close();
 }

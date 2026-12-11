@@ -263,7 +263,7 @@ export function createDiscordTriggerProvider(options: {
         await postThreadNotice(
           options.bot,
           triggerContext.target,
-          `Paseo machine terminated before the agent could complete: ${reason}`,
+          `Execution host terminated before the agent could complete: ${reason}`,
         );
         return null;
       }

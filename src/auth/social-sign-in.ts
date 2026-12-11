@@ -13,8 +13,8 @@ export interface SocialSignIn {
 }
 
 const ENVIRONMENT_PREFIX: Record<SocialProvider, string> = {
-  google: "PASEO_AUTH_GOOGLE",
-  github: "PASEO_AUTH_GITHUB",
+  google: "CARNICERIA_AUTH_GOOGLE",
+  github: "CARNICERIA_AUTH_GITHUB",
 };
 
 /**

@@ -276,7 +276,7 @@ describe("execution capability MCP boundary", () => {
           required: ["output"],
           properties: {
             output: {
-              $id: "urn:paseo:hub:finish-execution-output",
+              $id: "urn:carniceria:finish-execution-output",
               type: "object",
               additionalProperties: false,
               required: ["repo"],
@@ -471,7 +471,7 @@ describe("execution capability MCP boundary", () => {
       required: ["output"],
       properties: {
         output: {
-          $id: "urn:paseo:hub:finish-execution-output",
+          $id: "urn:carniceria:finish-execution-output",
           $schema: "http://json-schema.org/draft-07/schema#",
           $defs: {
             repo: { type: "string", minLength: 3, pattern: "^(paseo|hub)$" },
@@ -718,10 +718,10 @@ describe("execution capability MCP boundary", () => {
       });
 
     assert.equal(ToolResultSchema.parse((await reply()).result).isError, undefined);
-    assert.equal(fixture.outbound[0]?.openInPaseoUrl, undefined);
+    assert.equal(fixture.outbound[0]?.executionUrl, undefined);
     await fixture.database.attachAgentToExecution(fixture.executionId, randomUUID(), "agent");
     assert.equal(ToolResultSchema.parse((await reply()).result).isError, undefined);
-    assert.equal(fixture.outbound[1]?.openInPaseoUrl, undefined);
+    assert.equal(fixture.outbound[1]?.executionUrl, undefined);
   });
 
   it("allows replies up to the configured maximum", async () => {

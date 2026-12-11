@@ -272,7 +272,7 @@ describe("Linear registration", () => {
     });
 
     const hubReply = await registration.requests[0]!.handle(
-      linearCommentRequest({ id: "app-user", name: "Paseo Hub" }),
+      linearCommentRequest({ id: "app-user", name: "Carniceria" }),
     );
     assert.equal(hubReply.status, 200);
     assert.equal(accepts, 0);

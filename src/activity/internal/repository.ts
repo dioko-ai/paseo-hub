@@ -1,4 +1,3 @@
-import { buildAgentDeepLink } from "@getpaseo/protocol/agent-deep-link";
 import type { QueryHandle } from "../../db/runtime/index.js";
 import type { ProviderEventDropReasonCode } from "../../triggers/drop-reason.js";
 import { parseInvocationRejection } from "../../triggers/invocation.js";
@@ -296,13 +295,14 @@ export class ActivityRepository implements ActivityStore {
               executions.agent_session_action,
               executions.launch_intent #>> '{agent,provider}' as agent_provider,
               executions.launch_intent #>> '{agent,model}' as agent_model,
+              ${previewColumns("prompt_text", "prompt")},
               coalesce((executions.launch_intent ->> 'background')::boolean, false) as background,
               coalesce((executions.launch_intent ->> 'autoArchive')::boolean, false) as auto_archive,
-              daemons.id as daemon_id, daemons.slug as daemon_slug,
-              daemons.server_id as daemon_server_id
+              daemons.id as daemon_id, daemons.slug as daemon_slug
        from workflow_step_runs steps
        left join agent_executions executions on executions.id = steps.agent_execution_id
        left join daemons on daemons.id = executions.daemon_id
+       cross join lateral (select executions.launch_intent ->> 'prompt' as printed offset 0) prompt_text
        ${printed("steps.output", "output_printed")}
        where steps.trigger_run_id = $1
        order by steps.ordinal`,
@@ -369,6 +369,25 @@ export class ActivityRepository implements ActivityStore {
       [executionId],
     );
     return row?.trigger_run_id;
+  }
+
+  async findRunExecutionHost(
+    organizationId: string,
+    runId: string,
+    executionId: string,
+  ): Promise<{ daemonId: string | null } | undefined> {
+    const {
+      rows: [row],
+    } = await this.runtime.query<{ daemon_id: string | null }>(
+      `select executions.daemon_id
+       from workflow_step_runs steps
+       join trigger_runs runs on runs.id = steps.trigger_run_id
+       join agent_executions executions on executions.id = steps.agent_execution_id
+        and executions.organization_id = runs.organization_id
+       where runs.organization_id = $1 and runs.id = $2 and executions.id = $3`,
+      [organizationId, runId, executionId],
+    );
+    return row === undefined ? undefined : { daemonId: row.daemon_id };
   }
 
   async summarize(
@@ -684,11 +703,12 @@ interface StepRow extends Record<string, unknown> {
   agent_session_action: string | null;
   agent_provider: string | null;
   agent_model: string | null;
+  prompt_preview: string | null;
+  prompt_truncated: boolean | null;
   background: boolean | null;
   auto_archive: boolean | null;
   daemon_id: string | null;
   daemon_slug: string | null;
-  daemon_server_id: string | null;
 }
 
 function toStep(row: StepRow): ActivityStep {
@@ -719,16 +739,12 @@ function toStep(row: StepRow): ActivityStep {
                 : { provider: row.agent_provider, model: row.agent_model },
             daemonAgentId: row.daemon_agent_id,
             sessionAction: row.agent_session_action,
-            deepLink: agentDeepLink(row.daemon_server_id, row.daemon_agent_id),
+            prompt:
+              row.prompt_preview === null
+                ? null
+                : { text: row.prompt_preview, truncated: row.prompt_truncated === true },
             background: row.background === true,
             autoArchive: row.auto_archive === true,
           },
   };
-}
-
-/** Where the Paseo app opens the agent, once both the daemon and its agent are known. */
-function agentDeepLink(serverId: string | null, agentId: string | null): string | null {
-  if (serverId === null || agentId === null) return null;
-  if (serverId.trim() === "" || agentId.trim() === "") return null;
-  return buildAgentDeepLink({ serverId, agentId });
 }

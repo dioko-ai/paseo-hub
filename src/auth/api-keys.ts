@@ -10,7 +10,7 @@ import { z } from "zod";
 import { apiKeyScopesSchema, type ApiKeyScope } from "./api-key-contract.js";
 import { withApiKeySerialization } from "../db/api-key-serialization.js";
 
-const API_KEY_PREFIX = "paseo_pk_";
+const API_KEY_PREFIX = "carniceria_pk_";
 const API_KEY_PREFIX_LENGTH = 12;
 const API_KEY_SECRET_BYTES = 32;
 const apiKeyNameSchema = z.string().trim().min(1).max(100);
@@ -203,7 +203,10 @@ function bearerToken(value: string | null): string | undefined {
 
 function parseApiKey(token: string): { prefix: string; token: string } | undefined {
   const match = token.match(
-    new RegExp(`^(${API_KEY_PREFIX}[A-Za-z0-9_-]{${API_KEY_PREFIX_LENGTH}})_(.+)$`, "u"),
+    new RegExp(
+      `^((?:${API_KEY_PREFIX}|paseo_pk_)[A-Za-z0-9_-]{${API_KEY_PREFIX_LENGTH}})_(.+)$`,
+      "u",
+    ),
   );
   if (match === null || match[1] === undefined) return undefined;
   return { prefix: match[1], token };

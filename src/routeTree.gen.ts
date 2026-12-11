@@ -60,6 +60,7 @@ import { Route as ShellOOrganizationSlugSettingsUsageRouteImport } from './route
 import { Route as ShellOOrganizationSlugSettingsTeamRouteImport } from './routes/_shell/o/$organizationSlug/settings/team'
 import { Route as ShellOOrganizationSlugSettingsBillingRouteImport } from './routes/_shell/o/$organizationSlug/settings/billing'
 import { Route as ShellOOrganizationSlugSettingsApiKeysRouteImport } from './routes/_shell/o/$organizationSlug/settings/api-keys'
+import { Route as ApiActivityOrganizationSlugRunIdExecutionIdTimelineRouteImport } from './routes/api/activity/$organizationSlug/$runId/$executionId/timeline'
 
 const WebhookRoute = WebhookRouteImport.update({
   id: '/webhook',
@@ -340,6 +341,12 @@ const ShellOOrganizationSlugSettingsApiKeysRoute =
     path: '/api-keys',
     getParentRoute: () => ShellOOrganizationSlugSettingsRoute,
   } as any)
+const ApiActivityOrganizationSlugRunIdExecutionIdTimelineRoute =
+  ApiActivityOrganizationSlugRunIdExecutionIdTimelineRouteImport.update({
+    id: '/api/activity/$organizationSlug/$runId/$executionId/timeline',
+    path: '/api/activity/$organizationSlug/$runId/$executionId/timeline',
+    getParentRoute: () => rootRouteImport,
+  } as any)
 
 export interface FileRoutesByFullPath {
   '/': typeof ShellIndexRoute
@@ -392,6 +399,7 @@ export interface FileRoutesByFullPath {
   '/o/$organizationSlug/triggers/$triggerId': typeof ShellOOrganizationSlugTriggersTriggerIdRoute
   '/o/$organizationSlug/settings/': typeof ShellOOrganizationSlugSettingsIndexRoute
   '/o/$organizationSlug/triggers/': typeof ShellOOrganizationSlugTriggersIndexRoute
+  '/api/activity/$organizationSlug/$runId/$executionId/timeline': typeof ApiActivityOrganizationSlugRunIdExecutionIdTimelineRoute
 }
 export interface FileRoutesByTo {
   '/favicon.svg': typeof FaviconDotsvgRoute
@@ -442,6 +450,7 @@ export interface FileRoutesByTo {
   '/o/$organizationSlug/triggers/$triggerId': typeof ShellOOrganizationSlugTriggersTriggerIdRoute
   '/o/$organizationSlug/settings': typeof ShellOOrganizationSlugSettingsIndexRoute
   '/o/$organizationSlug/triggers': typeof ShellOOrganizationSlugTriggersIndexRoute
+  '/api/activity/$organizationSlug/$runId/$executionId/timeline': typeof ApiActivityOrganizationSlugRunIdExecutionIdTimelineRoute
 }
 export interface FileRoutesById {
   __root__: typeof rootRouteImport
@@ -496,6 +505,7 @@ export interface FileRoutesById {
   '/_shell/o/$organizationSlug/triggers/$triggerId': typeof ShellOOrganizationSlugTriggersTriggerIdRoute
   '/_shell/o/$organizationSlug/settings/': typeof ShellOOrganizationSlugSettingsIndexRoute
   '/_shell/o/$organizationSlug/triggers/': typeof ShellOOrganizationSlugTriggersIndexRoute
+  '/api/activity/$organizationSlug/$runId/$executionId/timeline': typeof ApiActivityOrganizationSlugRunIdExecutionIdTimelineRoute
 }
 export interface FileRouteTypes {
   fileRoutesByFullPath: FileRoutesByFullPath
@@ -550,6 +560,7 @@ export interface FileRouteTypes {
     | '/o/$organizationSlug/triggers/$triggerId'
     | '/o/$organizationSlug/settings/'
     | '/o/$organizationSlug/triggers/'
+    | '/api/activity/$organizationSlug/$runId/$executionId/timeline'
   fileRoutesByTo: FileRoutesByTo
   to:
     | '/favicon.svg'
@@ -600,6 +611,7 @@ export interface FileRouteTypes {
     | '/o/$organizationSlug/triggers/$triggerId'
     | '/o/$organizationSlug/settings'
     | '/o/$organizationSlug/triggers'
+    | '/api/activity/$organizationSlug/$runId/$executionId/timeline'
   id:
     | '__root__'
     | '/_shell'
@@ -653,6 +665,7 @@ export interface FileRouteTypes {
     | '/_shell/o/$organizationSlug/triggers/$triggerId'
     | '/_shell/o/$organizationSlug/settings/'
     | '/_shell/o/$organizationSlug/triggers/'
+    | '/api/activity/$organizationSlug/$runId/$executionId/timeline'
   fileRoutesById: FileRoutesById
 }
 export interface RootRouteChildren {
@@ -687,6 +700,7 @@ export interface RootRouteChildren {
   ApiIntegrationsLinearEventsRoute: typeof ApiIntegrationsLinearEventsRoute
   ApiIntegrationsSlackCallbackRoute: typeof ApiIntegrationsSlackCallbackRoute
   ApiIntegrationsSlackEventsRoute: typeof ApiIntegrationsSlackEventsRoute
+  ApiActivityOrganizationSlugRunIdExecutionIdTimelineRoute: typeof ApiActivityOrganizationSlugRunIdExecutionIdTimelineRoute
 }
 
 declare module '@tanstack/react-router' {
@@ -1048,6 +1062,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof ShellOOrganizationSlugSettingsApiKeysRouteImport
       parentRoute: typeof ShellOOrganizationSlugSettingsRoute
     }
+    '/api/activity/$organizationSlug/$runId/$executionId/timeline': {
+      id: '/api/activity/$organizationSlug/$runId/$executionId/timeline'
+      path: '/api/activity/$organizationSlug/$runId/$executionId/timeline'
+      fullPath: '/api/activity/$organizationSlug/$runId/$executionId/timeline'
+      preLoaderRoute: typeof ApiActivityOrganizationSlugRunIdExecutionIdTimelineRouteImport
+      parentRoute: typeof rootRouteImport
+    }
   }
 }
 
@@ -1178,6 +1199,8 @@ const rootRouteChildren: RootRouteChildren = {
   ApiIntegrationsLinearEventsRoute: ApiIntegrationsLinearEventsRoute,
   ApiIntegrationsSlackCallbackRoute: ApiIntegrationsSlackCallbackRoute,
   ApiIntegrationsSlackEventsRoute: ApiIntegrationsSlackEventsRoute,
+  ApiActivityOrganizationSlugRunIdExecutionIdTimelineRoute:
+    ApiActivityOrganizationSlugRunIdExecutionIdTimelineRoute,
 }
 export const routeTree = rootRouteImport
   ._addFileChildren(rootRouteChildren)

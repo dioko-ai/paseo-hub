@@ -210,7 +210,7 @@ describe("activity store", () => {
                 daemon: { id: DAEMON, slug: "devbox" },
                 agent: { provider: "claude", model: "opus" },
                 daemonAgentId: "agent-1",
-                deepLink: "paseo://h/activity-server/agent/agent-1",
+                prompt: { text: "RENDERED-PROMPT", truncated: false },
                 background: true,
                 autoArchive: true,
               },
@@ -235,6 +235,13 @@ describe("activity store", () => {
         expect(await activity.findUnmatched(OTHER_ORG, LARGE_DROP)).toBeUndefined();
 
         expect(await activity.findRunIdForExecution(EXECUTION)).toBe(TRIAGE_RUN);
+        expect(await activity.findRunExecutionHost(ORG, TRIAGE_RUN, EXECUTION)).toEqual({
+          daemonId: DAEMON,
+        });
+        expect(
+          await activity.findRunExecutionHost(OTHER_ORG, TRIAGE_RUN, EXECUTION),
+        ).toBeUndefined();
+        expect(await activity.findRunExecutionHost(ORG, OTHER_RUN, EXECUTION)).toBeUndefined();
 
         // A noisy stream is counted only up to the cap, and its last page still knows it is
         // last: 1,025 events fill page 41 exactly and nothing follows it.
@@ -544,7 +551,7 @@ async function seed(runtime: DatabaseRuntime) {
     values
       ('${EXECUTION}', '${ORG}', '10000000-0000-4000-8000-000000000002', 'failed',
        '20000000-0000-4000-8000-000000000002', '${DAEMON}', 'agent-1',
-       '{"agent":{"provider":"claude","model":"opus"},"background":true,"autoArchive":true}');
+       '{"agent":{"provider":"claude","model":"opus"},"prompt":"RENDERED-PROMPT","background":true,"autoArchive":true}');
     insert into workflow_step_runs
       (trigger_run_id, step_id, ordinal, status, agent_execution_id, failure_reason, output)
     values ('${TRIAGE_RUN}', 'triage', 0, 'failed', '${EXECUTION}', 'agent crashed',

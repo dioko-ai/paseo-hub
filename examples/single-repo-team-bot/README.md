@@ -5,7 +5,7 @@ worktree based on `origin/main`.
 
 ## Configure the example
 
-Copy `.paseo` to your repository root, then replace these values:
+Copy `.carniceria` to your repository root, then replace these values:
 
 | Placeholder                         | Value                                    |
 | ----------------------------------- | ---------------------------------------- |
@@ -23,16 +23,14 @@ allowlists narrow; wildcards are not supported.
 
 ## Deploy
 
-From the repository root:
-
-```sh
-paseo hub deploy -p your-project --dry-run
-paseo hub deploy -p your-project
-```
+Use your instance's `/api/reference` to validate and install the configuration.
+Supply the project slug and each file under `.carniceria` as a `{path, content}`
+entry in the `files` array. Use the validate operation first, then install
+with an organization API key that has the required configuration scope.
 
 The classifier labels the request without write access. The worker receives the original prompt,
 the classification, and the triggering conversation context. Its GitHub token is limited to the
 configured repository and permissions for one hour.
 
-See the [Hub documentation](https://paseo.sh/docs/hub) for provider setup and configuration
-reference.
+See the [Carniceria API guide](../../docs/public-api.md) and
+[daemon setup](../../docs/daemon-cutover.md).

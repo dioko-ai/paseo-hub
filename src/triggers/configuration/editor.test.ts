@@ -267,7 +267,7 @@ describe("trigger form YAML bridge", () => {
       githubPermissions: "",
       githubDuration: "1h",
       tools: {},
-      prompt: "${{ paseo.prompt }}",
+      prompt: "${{ carniceria.prompt }}",
     });
     const projection = projectTriggerForm(initial);
     if (projection.status !== "editable") throw new Error(projection.reason);
@@ -589,7 +589,7 @@ test("continuation policies round-trip through the form and YAML", () => {
     const yaml = patchTriggerYaml(ADVANCED, {
       ...projection.value,
       continuationMode: mode,
-      continuationKey: "${{ paseo.inputs.ticket }}",
+      continuationKey: "${{ carniceria.inputs.ticket }}",
     });
     const next = projectTriggerForm(yaml);
     expect(next).toMatchObject({ status: "editable", value: { continuationMode: mode } });

@@ -8,17 +8,20 @@ describe("social sign-in configuration", () => {
     assert.deepEqual(signIn, {});
     assert.deepEqual(configuredSocialProviders(signIn), []);
     assert.deepEqual(
-      readSocialSignIn({ PASEO_AUTH_GOOGLE_CLIENT_ID: " ", PASEO_AUTH_GOOGLE_CLIENT_SECRET: "" }),
+      readSocialSignIn({
+        CARNICERIA_AUTH_GOOGLE_CLIENT_ID: " ",
+        CARNICERIA_AUTH_GOOGLE_CLIENT_SECRET: "",
+      }),
       {},
     );
   });
 
   it("turns on each provider whose client is complete", () => {
     const signIn = readSocialSignIn({
-      PASEO_AUTH_GOOGLE_CLIENT_ID: "google-id",
-      PASEO_AUTH_GOOGLE_CLIENT_SECRET: "google-secret",
-      PASEO_AUTH_GITHUB_CLIENT_ID: "github-id",
-      PASEO_AUTH_GITHUB_CLIENT_SECRET: "github-secret",
+      CARNICERIA_AUTH_GOOGLE_CLIENT_ID: "google-id",
+      CARNICERIA_AUTH_GOOGLE_CLIENT_SECRET: "google-secret",
+      CARNICERIA_AUTH_GITHUB_CLIENT_ID: "github-id",
+      CARNICERIA_AUTH_GITHUB_CLIENT_SECRET: "github-secret",
     });
     assert.equal(signIn.google?.clientId, "google-id");
     assert.equal(signIn.google?.clientSecret, "google-secret");
@@ -27,8 +30,8 @@ describe("social sign-in configuration", () => {
     assert.deepEqual(
       configuredSocialProviders(
         readSocialSignIn({
-          PASEO_AUTH_GITHUB_CLIENT_ID: "github-id",
-          PASEO_AUTH_GITHUB_CLIENT_SECRET: "github-secret",
+          CARNICERIA_AUTH_GITHUB_CLIENT_ID: "github-id",
+          CARNICERIA_AUTH_GITHUB_CLIENT_SECRET: "github-secret",
         }),
       ),
       ["github"],
@@ -37,8 +40,8 @@ describe("social sign-in configuration", () => {
 
   it("counts a Google address as verified only where Google hosts it", async () => {
     const google = readSocialSignIn({
-      PASEO_AUTH_GOOGLE_CLIENT_ID: "google-id",
-      PASEO_AUTH_GOOGLE_CLIENT_SECRET: "google-secret",
+      CARNICERIA_AUTH_GOOGLE_CLIENT_ID: "google-id",
+      CARNICERIA_AUTH_GOOGLE_CLIENT_SECRET: "google-secret",
     }).google!;
     const verified = async (claims: { email: string; email_verified: boolean; hd?: string }) =>
       (await google.mapProfileToUser!({ ...GOOGLE_PROFILE, ...claims })).emailVerified;
@@ -53,12 +56,12 @@ describe("social sign-in configuration", () => {
 
   it("fails startup when only half of a client is set", () => {
     assert.throws(
-      () => readSocialSignIn({ PASEO_AUTH_GOOGLE_CLIENT_ID: "google-id" }),
-      /PASEO_AUTH_GOOGLE_CLIENT_ID and PASEO_AUTH_GOOGLE_CLIENT_SECRET must be supplied together/u,
+      () => readSocialSignIn({ CARNICERIA_AUTH_GOOGLE_CLIENT_ID: "google-id" }),
+      /CARNICERIA_AUTH_GOOGLE_CLIENT_ID and CARNICERIA_AUTH_GOOGLE_CLIENT_SECRET must be supplied together/u,
     );
     assert.throws(
-      () => readSocialSignIn({ PASEO_AUTH_GITHUB_CLIENT_SECRET: "github-secret" }),
-      /PASEO_AUTH_GITHUB_CLIENT_ID and PASEO_AUTH_GITHUB_CLIENT_SECRET must be supplied together/u,
+      () => readSocialSignIn({ CARNICERIA_AUTH_GITHUB_CLIENT_SECRET: "github-secret" }),
+      /CARNICERIA_AUTH_GITHUB_CLIENT_ID and CARNICERIA_AUTH_GITHUB_CLIENT_SECRET must be supplied together/u,
     );
   });
 });

@@ -222,8 +222,8 @@ export class OrganizationTriggers {
     await expect(this.page.getByRole("radiogroup", { name: "Agent continuity" })).toBeVisible();
   }
 
-  /** Whether the trigger's agents start hidden in Paseo, and whether Paseo archives them after. */
-  async setPaseoVisibility(visibility: { background: boolean; autoArchive: boolean }) {
+  /** The trigger's background and archive settings. */
+  async setExecutionVisibility(visibility: { background: boolean; autoArchive: boolean }) {
     await this.openContinuity();
     await this.page
       .getByRole("checkbox", { name: "Run in background" })
@@ -1003,8 +1003,8 @@ export class OrganizationTriggers {
     const instructions = this.page.getByLabel("Instructions", { exact: true });
     await instructions.fill("Start  finish");
     await instructions.evaluate((element: HTMLTextAreaElement) => element.setSelectionRange(6, 6));
-    await this.page.getByRole("button", { name: "${{ paseo.prompt }}", exact: true }).click();
-    await expect(instructions).toHaveValue("Start ${{ paseo.prompt }} finish");
+    await this.page.getByRole("button", { name: "${{ carniceria.prompt }}", exact: true }).click();
+    await expect(instructions).toHaveValue("Start ${{ carniceria.prompt }} finish");
     await instructions.fill(
       Array.from({ length: 24 }, (_, index) => `Line ${index + 1}`).join("\n"),
     );

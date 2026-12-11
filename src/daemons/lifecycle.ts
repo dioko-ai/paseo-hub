@@ -8,6 +8,7 @@ import {
   verifyAgentExecutionCompletionToken,
 } from "../agent-executions/completion-token.js";
 import { createHash, randomUUID } from "node:crypto";
+import { setTimeout as sleep } from "node:timers/promises";
 import type {
   AgentExecutionRecord,
   AgentExecutionHubFinishExecutionStatus,
@@ -26,7 +27,7 @@ import {
   type LaunchMachineIntent,
 } from "../dispatcher/launch-machine-intent.js";
 import { logger as defaultLogger } from "../logger.js";
-import { MAX_EXPLICIT_AGENT_TITLE_CHARS } from "@getpaseo/protocol/agent-title-limits";
+import { MAX_EXPLICIT_AGENT_TITLE_CHARS } from "./protocol.js";
 import { reportFailure } from "../failures/index.js";
 import type { TriggerProvider } from "../triggers/index.js";
 import type { ExecutionAuthority } from "../execution-authority/index.js";
@@ -481,7 +482,8 @@ export class DaemonDispatchLifecycle {
     const tracked = Promise.resolve(accepted)
       .then(() => this.spawnPreparedDispatch(prepared, false))
       .catch((error: unknown) => {
-        this.report(error, "daemon.dispatch.durable", { executionId: prepared.execution.id });
+        if (!(error instanceof DaemonResponseLostError))
+          this.report(error, "daemon.dispatch.durable", { executionId: prepared.execution.id });
       })
       .finally(() => {
         if (this.activeExecutionDispatches.get(prepared.execution.id) === tracked) {
@@ -513,6 +515,7 @@ export class DaemonDispatchLifecycle {
             completionToken,
             publicBaseUrl,
           },
+          waitForDaemon: !notifyAccepted,
         },
         deadlineAt,
       );
@@ -691,6 +694,12 @@ export class DaemonDispatchLifecycle {
     const observedAt = new Date(event.timestamp);
     await this.handleAgentStatus(executionId, event.agent.status, "live", observedAt);
     if (event.agent.status === "idle") {
+      if (event.turnCompleted === true) {
+        await this.options.database.recordAgentExecutionHubAcknowledgement(executionId, {
+          kind: "terminal",
+          observedAt,
+        });
+      }
       await this.options.database.recordAgentExecutionHubAcknowledgement(executionId, {
         kind: "idle",
         observedAt,
@@ -1064,8 +1073,10 @@ export class DaemonDispatchLifecycle {
   ): Promise<void> {
     const execution = await this.options.database.findAgentExecutionById(executionId);
     if (!execution?.daemonAgentId) return;
-    const unsubscribe = await connection.agents.watch(execution.daemonAgentId, (event) =>
-      this.observeSessionEvent(executionId, daemonId, event),
+    const unsubscribe = await connection.agents.watch(
+      execution.daemonAgentId,
+      (event) => this.observeSessionEvent(executionId, daemonId, event),
+      executionId,
     );
     this.executionSubscriptions.get(executionId)?.();
     this.executionSubscriptions.set(executionId, unsubscribe);
@@ -1493,6 +1504,7 @@ export class DaemonDispatchLifecycle {
       deliveryId?: string;
       intent: LaunchMachineIntent;
       hubExecutionEnv: HubExecutionEnv;
+      waitForDaemon: boolean;
     },
     deadlineAt: Date,
   ): Promise<string> {
@@ -1539,9 +1551,13 @@ export class DaemonDispatchLifecycle {
     executionId: string;
     intent: LaunchMachineIntent;
     hubExecutionEnv: HubExecutionEnv;
+    waitForDaemon?: boolean;
   }): Promise<string> {
     const connection = this.options.connectionForDaemon(input.daemonId);
-    if (!connection) throw new DaemonDispatchFailure("daemon_unreachable");
+    if (!connection) {
+      if (input.waitForDaemon) throw new DaemonResponseLostError();
+      throw new DaemonDispatchFailure("daemon_unreachable");
+    }
     const dispatched = await this.sessionOwner()
       .dispatch({
         executionId: input.executionId,
@@ -1556,7 +1572,10 @@ export class DaemonDispatchLifecycle {
         onEvent: (event) => this.observeSessionEvent(input.executionId, input.daemonId, event),
       })
       .catch(async (error: unknown) => {
-        if (this.lostOnLiveConnection(error, input.daemonId, connection)) return undefined;
+        if (this.lostOnLiveConnection(error, input.daemonId, connection)) {
+          if (error.retryAfterMs > 0) await sleep(error.retryAfterMs);
+          return undefined;
+        }
         const execution = await this.options.database.findAgentExecutionById(input.executionId);
         if (execution && isTerminalExecutionStatus(execution.status)) {
           await this.reconcileHubActionSafely(execution);
@@ -1568,7 +1587,9 @@ export class DaemonDispatchLifecycle {
     this.executionSubscriptions.get(input.executionId)?.();
     this.executionSubscriptions.set(input.executionId, dispatched.unsubscribe);
     await this.startAgentExecution(input.executionId);
-    await this.armLiveExecutionDeadline(input.executionId);
+    if (!(await this.armLiveExecutionDeadline(input.executionId))) {
+      this.releaseExecutionResources(input.executionId);
+    }
     return dispatched.agentId;
   }
 
@@ -1581,7 +1602,7 @@ export class DaemonDispatchLifecycle {
     error: unknown,
     daemonId: string,
     connection: DaemonConnection,
-  ): boolean {
+  ): error is DaemonResponseLostError {
     return (
       error instanceof DaemonResponseLostError &&
       !this.stopping &&
@@ -1590,6 +1611,12 @@ export class DaemonDispatchLifecycle {
   }
 
   private observeSessionEvent(executionId: string, daemonId: string, event: AgentEvent): void {
+    if (event.type === "submission_unknown") {
+      void this.failAgentExecution(executionId, "provider_submission_unknown").catch(
+        (error: unknown) => this.report(error, "daemon.session.event", { executionId }),
+      );
+      return;
+    }
     const normalized =
       event.type === "agent_stream"
         ? { ...event, executionId }
@@ -1618,6 +1645,7 @@ export class DaemonDispatchLifecycle {
       deliveryId?: string;
       intent: LaunchMachineIntent;
       hubExecutionEnv: HubExecutionEnv;
+      waitForDaemon: boolean;
     },
     isCanceled: () => boolean,
   ): Promise<string> {
@@ -2005,11 +2033,8 @@ async function buildCreateAgentOptions(
 }
 
 /**
- * Paseo shows the agent title beside the workspace title, so the agent title is static and the
- * workspace carries the identity: an authored `run.title` when present, otherwise the trigger
- * name (which already carries the platform or the bot's job) and the execution prefix that tells
- * runs of one trigger apart. A continuation session keeps the titles from the execution that
- * created it. The daemon rejects titles over its limit, so clamp instead of failing.
+ * A workspace carries an authored run title or the trigger name with its execution ID prefix.
+ * A continuation session keeps the titles from the execution that created it.
  */
 export const EXECUTION_AGENT_TITLE = "Hub agent";
 
@@ -2029,9 +2054,9 @@ function buildAgentEnv(
 ): Record<string, string> {
   return {
     ...materializedEnv,
-    PASEO_AGENT_PROVIDER: intent.agent.provider,
-    ...(intent.agent.mode === undefined ? {} : { PASEO_AGENT_MODE: intent.agent.mode }),
-    PASEO_HUB_CONFIG_JSON: JSON.stringify(intent.hubConfig),
+    CARNICERIA_AGENT_PROVIDER: intent.agent.provider,
+    ...(intent.agent.mode === undefined ? {} : { CARNICERIA_AGENT_MODE: intent.agent.mode }),
+    CARNICERIA_CONFIG_JSON: JSON.stringify(intent.hubConfig),
   };
 }
 

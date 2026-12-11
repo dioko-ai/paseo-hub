@@ -1,6 +1,6 @@
-# Paseo Hub
+# Carniceria
 
-Paseo Hub is the self-hosted open-source automation layer for existing Paseo (`getpaseo/paseo`) daemons.
+Carniceria is a self-hosted workflow automation service with a first-party Codex daemon.
 
 Use `fly.example.toml` as the starting point for self-hosting on Fly. Keep production deployment
 configuration, credentials, and operational runbooks for privately operated instances outside
@@ -8,20 +8,20 @@ this repository.
 
 The optional billing integration in `src/billing/` is inert without `STRIPE_SECRET_KEY`; instances without billing configuration expose no billing surface. See `docs/entitlements.md` and `docs/billing.md`.
 
-Public docs live in `getpaseo/paseo` under `public-docs/`. Follow the documentation criteria in `MAINTAINERS.md` before opening a companion PR.
+Public docs live in this repository under `docs/`.
 
 Repository verification, release, cross-repository compatibility, and documentation procedures
 live in `MAINTAINERS.md`.
 
 # Product Vision
 
-Paseo Hub is an open, self-hosted coordination layer for the agents users already run.
+Carniceria is an open, self-hosted coordination layer for the agents users already run.
 
 It connects conversations and events from services such as GitHub, Slack, and Discord to configurable, multi-step agent workflows without taking ownership of the user's code, credentials, infrastructure, or security model.
 
 Hub provides explicit building blocks: triggers, routing, environments, provider settings, credentials, context, outputs, and completion contracts. Workflow authors decide which building blocks each step receives and how they are composed. Hub must never silently broaden permissions, inject context, rewrite prompts, or impose a particular way of working.
 
-Provider-specific capabilities remain provider-specific. Paseo validates and passes them through faithfully, allowing users to rely on each provider's native sandboxing, permission modes, models, and documented behavior rather than learning lossy Paseo abstractions.
+Provider-specific capabilities remain provider-specific. The host daemon validates and passes them through faithfully, allowing users to rely on each provider's native sandboxing, permission modes, models, and documented behavior rather than learning provider-independent abstractions.
 
 The goal is to make sophisticated agent workflows easy to assemble while keeping authority visible, configuration portable, and control with the operator. Defaults should make common workflows straightforward, but every consequential behavior must remain explicit and optional.
 
