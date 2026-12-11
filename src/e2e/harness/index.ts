@@ -1156,12 +1156,13 @@ ${this.failureArtifacts()}`,
     });
   }
 
-  async changeCapabilityTriggerModel(model: string): Promise<void> {
+  async changeCapabilityTriggerAgent(model: string, mode: string): Promise<void> {
     await this.editActiveConfiguration((configuration) => {
       const step = configuration.triggers.find((item) => item.name === "e2e-discord")?.steps[0];
       if (!step || "selector" in step.agent)
         throw new Error("Expected the capability trigger agent");
       step.agent.model = model;
+      step.agent.mode = mode;
     });
   }
 
@@ -1249,6 +1250,7 @@ ${this.failureArtifacts()}`);
     return {
       reply: requiredString(asRecord(output["args"]), "content"),
       model: requiredString(record, "model"),
+      mode: requiredString(record, "mode"),
       outputContext: output["outputContext"],
       replySucceeded: record["replySucceeded"] === true,
       duplicateRejected: record["duplicateRejected"] === true,

@@ -135,6 +135,7 @@ export class AgentSessions {
       const activeExecutions = (await this.database.listAgentSessionExecutions(id)).filter(
         (execution) => execution.status === "spawning" || execution.status === "running",
       );
+      const modeId = await this.prepareModeChange(input, session, activeExecutions);
       const deadline = activeExecutions.reduce<number>(
         (earliest, execution) =>
           Math.min(earliest, execution.deadlineAt?.getTime() ?? Number.POSITIVE_INFINITY),
@@ -164,9 +165,9 @@ export class AgentSessions {
       if (continuationKey !== null) {
         const execution = await this.requireDeliverableExecution(input.executionId);
         // The session action is recorded before send. A replay of that send must not reapply
-        // older settings after a later arrival has already changed the model.
+        // older settings after a later arrival has already configured the agent.
         if (execution.agentSessionAction === null) {
-          await this.applyModelSettings(input, { ...session, agentId }, startupTimeoutMs);
+          await this.applyAgentSettings(input, { ...session, agentId }, startupTimeoutMs, modeId);
         }
       }
       await this.database.attachExecutionToSession(input.executionId, id, action);
@@ -204,10 +205,40 @@ export class AgentSessions {
     return action;
   }
 
-  private async applyModelSettings(
+  private async prepareModeChange(
+    input: { executionId: string; intent: LaunchMachineIntent; connection: AgentConnection },
+    session: AgentSessionRecord,
+    activeExecutions: readonly AgentExecutionRecord[],
+  ): Promise<string | undefined> {
+    if (input.intent.continuation?.key == null || session.agentId === null) return undefined;
+    const previous =
+      session.appliedModeId === undefined ? session.creationOptions.mode : session.appliedModeId;
+    const requested = input.intent.agent.mode;
+    if (requested === previous) return undefined;
+    const execution = await this.requireDeliverableExecution(input.executionId);
+    if (execution.agentSessionAction !== null) return undefined;
+    if (requested === undefined) {
+      throw new AgentSessionError(
+        "Choose an explicit agent mode or use a new continuation key to reset the mode",
+      );
+    }
+
+    // Check before attaching the incoming execution so its failure cannot stop another turn.
+    if (activeExecutions.some(({ id }) => id !== input.executionId)) {
+      throw new AgentSessionError("Agent mode can only change after the current turn finishes");
+    }
+    const { status, archivedAt } = await input.connection.get(session.agentId);
+    if (!archivedAt && status !== "idle" && status !== "closed" && status !== "error") {
+      throw new AgentSessionError("Agent mode can only change after the current turn finishes");
+    }
+    return requested;
+  }
+
+  private async applyAgentSettings(
     input: { intent: LaunchMachineIntent; connection: AgentConnection },
     session: AgentSessionRecord & { agentId: string },
     startupTimeoutMs: number,
+    modeId: string | undefined,
   ): Promise<void> {
     const desired: AgentModelSettings = {
       modelId: input.intent.agent.model ?? null,
@@ -221,6 +252,7 @@ export class AgentSessions {
           }
         : session.modelSettings;
     const config = {
+      ...(modeId === undefined ? {} : { modeId }),
       ...(desired.modelId === previous?.modelId ? {} : { modelId: desired.modelId }),
       ...(desired.thinkingOptionId === previous?.thinkingOptionId
         ? {}
@@ -228,9 +260,17 @@ export class AgentSessions {
     };
     if (Object.keys(config).length === 0) return;
 
-    await this.database.saveAgentSession({ ...session, modelSettings: null });
+    await this.database.saveAgentSession({
+      ...session,
+      modelSettings: null,
+      ...(modeId === undefined ? {} : { appliedModeId: null }),
+    });
     await input.connection.configure(session.agentId, config, startupTimeoutMs);
-    await this.database.saveAgentSession({ ...session, modelSettings: desired });
+    await this.database.saveAgentSession({
+      ...session,
+      modelSettings: desired,
+      ...(modeId === undefined ? {} : { appliedModeId: modeId }),
+    });
   }
 
   private async requireDeliverableExecution(executionId: string): Promise<AgentExecutionRecord> {
@@ -355,6 +395,7 @@ function continuationSettings(
       ...settings.agent,
       model: session.creationOptions.model,
       thinkingOptionId: session.creationOptions.thinkingOptionId,
+      ...(settings.agent.mode === undefined ? {} : { mode: session.creationOptions.mode }),
     },
   };
 }

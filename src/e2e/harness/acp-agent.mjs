@@ -18,13 +18,17 @@ class PhaseFiveAgent {
   async newSession(params) {
     this.cwd = params.cwd;
     this.model = "standard";
+    this.mode = "default";
     this.hubMcp = params.mcpServers?.find((server) => server.name === "hub");
     return {
       sessionId: crypto.randomUUID(),
       configOptions: this.configOptions(),
       modes: {
-        currentModeId: "default",
-        availableModes: [{ id: "default", name: "Default" }],
+        currentModeId: this.mode,
+        availableModes: [
+          { id: "default", name: "Default" },
+          { id: "alternate", name: "Alternate" },
+        ],
       },
     };
   }
@@ -38,7 +42,8 @@ class PhaseFiveAgent {
     return {};
   }
 
-  async setSessionMode() {
+  async setSessionMode({ modeId }) {
+    this.mode = modeId;
     return {};
   }
 
@@ -98,6 +103,7 @@ class PhaseFiveAgent {
         prompt,
         cwd: this.cwd,
         model: this.model,
+        mode: this.mode,
         output,
         executionId,
         completionUrl: this.hubMcp?.url ?? null,
