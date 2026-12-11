@@ -291,7 +291,10 @@ run:
       channels: [CALLOWED]
       follow_posted_threads: true
 `);
-      const configuration = { environments: [compiled.environment], triggers: compiled.events };
+      const configuration = {
+        environments: [{ ...compiled.environment, daemonId: randomUUID() }],
+        triggers: compiled.events,
+      };
       const [manual, slack] = compiled.events;
       assert.deepEqual(manual?.steps[0]?.allowOutputs, slack?.steps[0]?.allowOutputs);
       await runtime.query(
