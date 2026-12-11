@@ -1,3 +1,4 @@
+import type { AgentConfigApply } from "@getpaseo/protocol/messages";
 import { randomUUID } from "node:crypto";
 import { Client, StreamableHTTPClientTransport } from "@modelcontextprotocol/client";
 import { expect, test } from "vitest";
@@ -13,6 +14,8 @@ import { readMcpMessage } from "../test-utils/mcp-response.js";
 class TestAgents implements AgentConnection {
   readonly agents = new Map<string, AgentSnapshot>();
   readonly deliveries: { agentId: string; text: string }[] = [];
+  readonly configurations: { agentId: string; config: AgentConfigApply }[] = [];
+  rejectNextConfiguration = false;
   readonly creates: DaemonCreateAgentOptions[] = [];
   readonly messages = new Set<string>();
   loseNextGet = false;
@@ -32,6 +35,13 @@ class TestAgents implements AgentConnection {
     const agent = this.agents.get(id);
     if (!agent) throw new Error("missing");
     return agent;
+  }
+  async configure(agentId: string, config: AgentConfigApply) {
+    this.configurations.push({ agentId, config });
+    if (this.rejectNextConfiguration) {
+      this.rejectNextConfiguration = false;
+      throw new Error("configuration rejected");
+    }
   }
   async send(agentId: string, messageId: string, text: string) {
     if (this.messages.has(messageId)) return;
@@ -110,7 +120,14 @@ async function fixture(now = Date.now) {
       outputContext: { arrival: executionId },
       configurationRevisionId: randomUUID(),
       hubConfig: {},
-      ...(key === false ? {} : { continuation: { key, compatibility: { target } } }),
+      ...(key === false
+        ? {}
+        : {
+            continuation: {
+              key,
+              compatibility: { target, agent: overrides.agent ?? { provider: "codex" } },
+            },
+          }),
       ...overrides,
     };
     await database.insertAgentExecution({
@@ -133,7 +150,11 @@ async function fixture(now = Date.now) {
           connection,
           onEvent: () => {},
           createOptions: async () => ({
-            provider: "codex",
+            provider: intent.agent.provider,
+            ...(intent.agent.model === undefined ? {} : { model: intent.agent.model }),
+            ...(intent.agent.thinkingOptionId === undefined
+              ? {}
+              : { thinkingOptionId: intent.agent.thinkingOptionId }),
             cwd: "/repo",
             env: intent.github === undefined ? {} : { GH_TOKEN: "scoped-github-token" },
           }),
@@ -203,6 +224,69 @@ test("continuations reuse matching integration grants and reject a different sco
     expect.stringContaining(`https://hub.test/open/executions/${first.executionId}`),
     expect.stringContaining(`https://hub.test/open/executions/${followUp.executionId}`),
   ]);
+});
+
+test("a model change reuses the original agent and its session tools", async () => {
+  const f = await fixture();
+  const first = await f.arrival();
+  const { agentId } = await first.dispatch();
+  await f.database.transitionAgentExecution(first.executionId, "succeeded");
+  await f.sessions.control(await f.execution(first.executionId), f.connection, "archive");
+
+  const agent = { provider: "codex", model: "new-model", thinkingOptionId: "high" };
+  const next = await f.arrival("conversation", "daemon", {}, "follow-up", { agent });
+  expect(await next.dispatch()).toMatchObject({ agentId, action: "restored" });
+  expect(await f.sessionMcp(next.executionId)).toMatchObject({
+    sessionId: (await f.sessionMcp(first.executionId)).sessionId,
+  });
+
+  const same = await f.arrival("conversation", "daemon", {}, "same settings", { agent });
+  await same.dispatch();
+  const originalModel = await f.arrival();
+  await originalModel.dispatch();
+  await next.dispatch(); // Replaying an earlier send must not change the model again.
+  expect(f.connection.configurations).toEqual([
+    { agentId, config: { modelId: "new-model", thinkingOptionId: "high" } },
+    { agentId, config: { modelId: null, thinkingOptionId: null } },
+  ]);
+  expect(f.connection.creates).toHaveLength(1);
+  expect(f.connection.deliveries).toHaveLength(4);
+});
+
+test("a rejected model change leaves the prompt unsent and reapplies settings on the next arrival", async () => {
+  const f = await fixture();
+  const first = await f.arrival();
+  const { agentId } = await first.dispatch();
+
+  f.connection.rejectNextConfiguration = true;
+  const next = await f.arrival("conversation", "daemon", {}, "change", {
+    agent: { provider: "codex", model: "new-model" },
+  });
+  await expect(next.dispatch()).rejects.toThrow("configuration rejected");
+  expect(f.connection.deliveries).toHaveLength(1);
+
+  const originalModel = await f.arrival();
+  await originalModel.dispatch();
+  expect(f.connection.configurations).toEqual([
+    { agentId, config: { modelId: "new-model" } },
+    { agentId, config: { modelId: null, thinkingOptionId: null } },
+  ]);
+  expect(f.connection.deliveries).toHaveLength(2);
+});
+
+test("changing provider or permission mode is incompatible with the existing agent", async () => {
+  const f = await fixture();
+  const first = await f.arrival();
+  await first.dispatch();
+  for (const agent of [
+    { provider: "claude", model: "new-model" },
+    { provider: "codex", mode: "plan" },
+  ]) {
+    const next = await f.arrival("conversation", "daemon", {}, "change", { agent });
+    await expect(next.dispatch()).rejects.toThrow("Continuation settings differ");
+  }
+  expect(f.connection.configurations).toEqual([]);
+  expect(f.connection.deliveries).toHaveLength(1);
 });
 
 test("a fresh agent with read-only integration tools gets the authored prompt verbatim", async () => {

@@ -20,6 +20,7 @@ export class ScheduleTestDaemon implements DaemonConnection {
       return this.agent;
     },
     get: async () => this.agent,
+    configure: async () => {},
     send: async (_id, _messageId, text) => {
       this.prompts.push(text);
     },

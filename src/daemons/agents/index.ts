@@ -1,3 +1,4 @@
+import type { AgentConfigApply } from "@getpaseo/protocol/messages";
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import {
@@ -24,6 +25,7 @@ export interface AgentConnection {
     timeoutMs?: number,
   ): Promise<AgentSnapshot>;
   get(agentId: string): Promise<AgentSnapshot>;
+  configure(agentId: string, config: AgentConfigApply, timeoutMs?: number): Promise<void>;
   send(agentId: string, messageId: string, text: string, timeoutMs?: number): Promise<void>;
   restore(workspaceId: string, timeoutMs?: number): Promise<boolean>;
   control(agentId: string, workspaceId: string, action: "interrupt" | "archive"): Promise<void>;
@@ -200,6 +202,9 @@ export class DaemonAgents implements AgentConnection {
         "Continuation agent was deleted; use a new key or choose a new agent",
       );
     return SnapshotSchema.parse(response["agent"]);
+  }
+  async configure(agentId: string, config: AgentConfigApply, timeoutMs?: number): Promise<void> {
+    await this.request({ type: "agent.config.apply.request", agentId, config }, timeoutMs);
   }
   async send(agentId: string, messageId: string, text: string, timeoutMs?: number): Promise<void> {
     await this.request(
