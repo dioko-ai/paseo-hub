@@ -50,6 +50,7 @@ export function createManualRunProvider(
   return {
     name: "manual",
     eventNames: ["manual.run"],
+    materializeContext: () => Promise.resolve(null),
     async match(external) {
       const store = configurationStoreForProject(external.projectId);
       const payload = ManualRunPayloadSchema.parse(external.payload);

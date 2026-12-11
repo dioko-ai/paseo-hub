@@ -7,6 +7,9 @@ import {
   type CompiledAgent,
   type CompiledHubConfig,
 } from "../config/compiler.js";
+import { ProjectConfigurationStore } from "../configuration/store.js";
+import { compileTriggerDocument } from "../triggers/configuration/index.js";
+import { createManualRunProvider } from "../triggers/manual/provider.js";
 import { compileHubBundle } from "../config/bundle.js";
 import {
   hashPromptPartialContent,
@@ -172,6 +175,61 @@ describe("durable multi-step workflow engine", () => {
       'Context: {"manual":{"item":{"title":"ambient"}}}\nTrigger: the triggering body',
     ]);
     assert.equal(materializedExecutionIds.length, 1);
+  });
+
+  it("launches a standalone manual kickoff that shares a context-aware prompt with Slack", async () => {
+    const compiled = compileTriggerDocument(`
+name: check-in
+on:
+  manual.run: {}
+  slack.mention:
+    connection: acme
+    filters:
+      channels: [C123456]
+      from_users: [U123456]
+run:
+  target: { daemon: runner, cwd: /workspace }
+  agent: { provider: codex }
+  tools:
+    slack:
+      connection: acme
+      actions: [post]
+      channels: [C123456]
+      follow_posted_threads: true
+  prompt: |
+    Context: \${{ paseo.context }}
+    Message: \${{ paseo.prompt }}
+`);
+    const fixture = await workflowFixture({
+      compiledConfiguration: { environments: [compiled.environment], triggers: compiled.events },
+    });
+    const intents: LaunchMachineIntent[] = [];
+    const { handler, engine } = createDurableWorkflowHandler({
+      database: fixture.database,
+      entitlements: fixture.entitlements,
+      providers: [
+        createManualRunProvider((id) => new ProjectConfigurationStore(fixture.database, id)),
+      ],
+      dispatchLaunchMachineIntent: async (intent) => {
+        intents.push(intent);
+        return {
+          execution: await fixture.database.findAgentExecutionByWorkflowStepRunId(
+            intent.workflowStepRunId!,
+          ),
+        };
+      },
+    });
+
+    await handler({
+      ...fixture.trigger(""),
+      payload: { trigger: "check-in", actor: "operator", input: "" },
+    });
+    await engine.processAvailable();
+
+    assert.equal(intents.length, 1);
+    const intent = intents[0]!;
+    assert.match(intent.prompt, /^Context: null/mu);
+    assert.equal(intent.continuation?.key, `slack-posted-thread:${intent.triggerRunId}`);
   });
 
   it("fails an explicit context opt-in when its provider cannot materialize context", async () => {
