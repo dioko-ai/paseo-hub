@@ -855,8 +855,8 @@ export class Carniceria {
     await this.queryDatabase(
       this.primary,
       `insert into slack_connections
-         (organization_id, team_id, slug, team_name, bot_user_id, bot_access_token, scopes, connected_by_user_id)
-       values ($1, 'T-drop-reason', 'drop-reason-slack', 'Drop Reason Slack', 'UBOT',
+         (organization_id, team_id, provider_application_id, legacy, slug, team_name, bot_user_id, bot_access_token, scopes, connected_by_user_id)
+       values ($1, 'T-drop-reason', 'browser-slack-app', true, 'drop-reason-slack', 'Drop Reason Slack', 'UBOT',
                'PRIVATE-SLACK-TOKEN',
                '["app_mentions:read","channels:history","chat:write","files:read","groups:history","reactions:write","users:read"]'::jsonb, $2)`,
       [target.organization_id, target.user_id],
@@ -6149,7 +6149,7 @@ class ContractDaemon {
           this.projects.map((project) => ({
             id: project.projectId,
             name: project.projectCustomName ?? project.projectDisplayName,
-            cwd: project.projectRootPath,
+            rootPath: project.projectRootPath,
           })),
         );
         return;
