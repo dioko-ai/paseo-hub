@@ -20,6 +20,8 @@ export interface AgentSessionRecord {
   creationOptions: DaemonCreateAgentOptions;
   /** Absent until the first change. Null while a config request may have partially applied. */
   modelSettings?: AgentModelSettings | null;
+  /** Absent while using the creation mode. Null while a mode change is unconfirmed. */
+  appliedModeId?: string | null;
   capabilityTokenHash: string;
   tools: readonly OutputToolDefinition[];
 }

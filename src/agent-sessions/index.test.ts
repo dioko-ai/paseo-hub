@@ -69,6 +69,7 @@ class TestAgents implements AgentConnection {
       this.agents.set(agentId, {
         ...(await this.get(agentId)),
         archivedAt: new Date().toISOString(),
+        status: "closed",
       });
     }
   }
@@ -151,6 +152,7 @@ async function fixture(now = Date.now) {
           onEvent: () => {},
           createOptions: async () => ({
             provider: intent.agent.provider,
+            ...(intent.agent.mode === undefined ? {} : { mode: intent.agent.mode }),
             ...(intent.agent.model === undefined ? {} : { model: intent.agent.model }),
             ...(intent.agent.thinkingOptionId === undefined
               ? {}
@@ -274,17 +276,65 @@ test("a rejected model change leaves the prompt unsent and reapplies settings on
   expect(f.connection.deliveries).toHaveLength(2);
 });
 
-test("changing provider or permission mode is incompatible with the existing agent", async () => {
+test("a saved agent resumes after its trigger changes both model and mode", async () => {
+  const f = await fixture();
+  const first = await f.arrival("conversation", "daemon", {}, "first", {
+    agent: { provider: "codex", model: "sol", thinkingOptionId: "medium", mode: "auto-review" },
+  });
+  const { agentId } = await first.dispatch();
+  await f.database.transitionAgentExecution(first.executionId, "succeeded");
+  await f.sessions.control(await f.execution(first.executionId), f.connection, "archive");
+
+  const agent = {
+    provider: "codex",
+    model: "astra",
+    thinkingOptionId: "high",
+    mode: "full-access",
+  };
+  const next = await f.arrival("conversation", "daemon", {}, "follow-up", { agent });
+  expect(await next.dispatch()).toMatchObject({ agentId, action: "restored" });
+  const same = await f.arrival("conversation", "daemon", {}, "same settings", { agent });
+  await same.dispatch();
+  await next.dispatch();
+  expect(f.connection.configurations).toEqual([
+    { agentId, config: { modelId: "astra", thinkingOptionId: "high", modeId: "full-access" } },
+  ]);
+  expect(f.connection.creates).toHaveLength(1);
+  expect(f.connection.deliveries).toHaveLength(3);
+});
+
+test("a mode change waits for an idle continuation agent before attaching the execution", async () => {
+  const f = await fixture();
+  const first = await f.arrival();
+  const { agentId } = await first.dispatch();
+  const next = await f.arrival("conversation", "daemon", {}, "change", {
+    agent: { provider: "codex", mode: "plan" },
+  });
+
+  const busy = "Agent mode can only change after the current turn finishes";
+  await expect(next.dispatch()).rejects.toThrow(busy);
+  await f.database.transitionAgentExecution(first.executionId, "succeeded");
+  await expect(next.dispatch()).rejects.toThrow(busy);
+  expect((await f.execution(next.executionId)).agentSessionId).toBeNull();
+  expect(f.connection.configurations).toEqual([]);
+  expect(f.connection.deliveries).toHaveLength(1);
+
+  await f.connection.closeAgent(agentId);
+  expect(await next.dispatch()).toMatchObject({ agentId, action: "continued" });
+  expect(f.connection.configurations).toEqual([{ agentId, config: { modeId: "plan" } }]);
+
+  const omitted = await f.arrival();
+  await expect(omitted.dispatch()).rejects.toThrow("Choose an explicit agent mode");
+});
+
+test("changing provider is incompatible with the existing agent", async () => {
   const f = await fixture();
   const first = await f.arrival();
   await first.dispatch();
-  for (const agent of [
-    { provider: "claude", model: "new-model" },
-    { provider: "codex", mode: "plan" },
-  ]) {
-    const next = await f.arrival("conversation", "daemon", {}, "change", { agent });
-    await expect(next.dispatch()).rejects.toThrow("Continuation settings differ");
-  }
+  const next = await f.arrival("conversation", "daemon", {}, "change", {
+    agent: { provider: "claude", model: "new-model", mode: "plan" },
+  });
+  await expect(next.dispatch()).rejects.toThrow("Continuation settings differ");
   expect(f.connection.configurations).toEqual([]);
   expect(f.connection.deliveries).toHaveLength(1);
 });
