@@ -174,6 +174,7 @@ describeHubE2E("Paseo Hub cross-repository contract", () => {
     });
     assert.deepEqual(capability, {
       reply: "phase-five:mcp-capability",
+      model: "standard",
       outputContext: {
         provider: "discord",
         guildId: "guild-original",
