@@ -223,9 +223,27 @@ test("continuations reuse matching integration grants and reject a different sco
   await expect(differentChannel.dispatch()).rejects.toThrow("Continuation settings differ");
   expect(f.connection.deliveries).toHaveLength(2);
   expect(f.connection.deliveries.map(({ text }) => text)).toEqual([
-    expect.stringContaining(`https://hub.test/open/executions/${first.executionId}`),
-    expect.stringContaining(`https://hub.test/open/executions/${followUp.executionId}`),
+    expect.stringContaining(`Hub execution: ${first.executionId}`),
+    expect.stringContaining(`Hub execution: ${followUp.executionId}`),
   ]);
+  for (const { text } of f.connection.deliveries) expect(text).not.toContain("/open/executions/");
+});
+
+test("offers the execution link for Discord sharing when both posting grants are present", async () => {
+  const f = await fixture();
+  const run = await f.arrival("conversation", "daemon", {}, "reply", {
+    tools: {
+      slack: { connection: "workspace-slack", actions: ["post"], channels: ["CSLACK"] },
+      discord: { connection: "workspace-discord", actions: ["post"], channels: ["123"] },
+    },
+  });
+
+  await run.dispatch();
+
+  expect(f.connection.deliveries[0]?.text).toContain(
+    `When sharing this session in Discord, use [Open in Paseo](https://hub.test/open/executions/${run.executionId}).`,
+  );
+  expect(f.connection.deliveries[0]?.text).not.toContain("|Open in Paseo>");
 });
 
 test("a model change reuses the original agent and its session tools", async () => {

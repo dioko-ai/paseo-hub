@@ -4,12 +4,12 @@ import type { SlackBotClient } from "./client.js";
 import { createSlackReplyExecutor } from "./reply.js";
 
 describe("Slack reply output", () => {
-  it("passes the originating installation to the Slack client", async () => {
-    let connectionId: string | undefined;
+  it("sends the supplied reply through the originating installation without a footer", async () => {
+    const messages: Parameters<SlackBotClient["sendMessage"]>[0][] = [];
     const execute = createSlackReplyExecutor({
       client: {
         sendMessage: async (input) => {
-          connectionId = input.connectionId;
+          messages.push(input);
         },
         addReaction: async () => {},
         removeReaction: async () => {},
@@ -19,6 +19,7 @@ describe("Slack reply output", () => {
       agentExecutionId: "execution-1",
       toolType: "slack.reply",
       args: { content: "Done" },
+      openInPaseoUrl: "https://hub.example/open/executions/execution-1",
       outputContext: {
         organizationId: "org-1",
         teamId: "T1",
@@ -27,14 +28,15 @@ describe("Slack reply output", () => {
         threadTs: "1700000000.000001",
       },
     });
-    assert.equal(connectionId, "second-installation");
+    assert.equal(messages[0]?.connectionId, "second-installation");
+    assert.equal(messages[0]?.content, "Done");
   });
 
   it.each([false, true])(
-    "posts repeated replies into the same originating thread (already linked: %s)",
+    "posts the supplied content without adding a footer (has an authored link: %s)",
     async (alreadyLinked) => {
       const url = "https://hub.example/open/executions/00000000-0000-4000-8000-000000000001";
-      const link = `<${url}|Open in Paseo>`;
+      const link = "<https://example.com/docs|Documentation>";
       const content = alreadyLinked ? "Existing: " + link : "Done";
       const client = new RecordingSlackClient();
       const execute = createSlackReplyExecutor({ client });
@@ -71,7 +73,7 @@ describe("Slack reply output", () => {
           teamId: "T1",
           channelId: "C1",
           threadTs: "1700000000.000001",
-          content: alreadyLinked ? content : `${content}\n\n${link}`,
+          content,
         },
         {
           organizationId: "org-1",
@@ -84,7 +86,7 @@ describe("Slack reply output", () => {
     },
   );
 
-  it("delivers the original reply when a footer would be truncated", async () => {
+  it("forwards a long reply without truncation", async () => {
     const client = new RecordingSlackClient();
     const content = "x".repeat(39_970);
     await createSlackReplyExecutor({ client })({

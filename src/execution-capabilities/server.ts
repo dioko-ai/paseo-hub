@@ -373,7 +373,7 @@ async function executeOutputCall(
   }
   try {
     const url =
-      toolName === replyOutputTool.name
+      toolName === replyOutputTool.name && output.declaration.type !== "slack.reply"
         ? executionLinkUrl(options.publicBaseUrl, execution)
         : undefined;
     await options.outputs.execute({
