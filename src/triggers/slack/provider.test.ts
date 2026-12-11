@@ -449,6 +449,8 @@ describe("Slack Phase 1 trigger provider", () => {
     assert.equal(context?.slack.thread.messages.length, 50);
     assert.equal(context?.slack.thread.messages[0]?.content, "reply-6");
     assert.equal(context?.slack.thread.messages.at(-1)?.author.id, "B1");
+    assert.deepEqual(context?.slack.trigger_message.author, { id: "U1" });
+    assert.deepEqual(context?.slack.team, { id: "T1" });
 
     const rootMatch = (
       await provider.match(external(project.id, revision.id, { threadTs: null }))
@@ -464,7 +466,9 @@ describe("Slack Phase 1 trigger provider", () => {
     // A root mention has no earlier messages, but still says where it was posted.
     assert.deepEqual(rootContext, {
       slack: {
+        team: { id: "T1" },
         trigger_message: {
+          author: { id: "U1" },
           ts: "1700000000.000001",
           channel: { id: "C1" },
           thread: null,
@@ -560,7 +564,9 @@ describe("Slack Phase 1 trigger provider", () => {
 
     assert.deepEqual(context, {
       slack: {
+        team: { id: "T1" },
         trigger_message: {
+          author: { id: "U1" },
           ts: "1700000000.000001",
           channel: { id: "C1" },
           thread: { ts: "1700000000.000001" },
@@ -713,7 +719,9 @@ describe("Slack Phase 1 trigger provider", () => {
     });
     assert.deepEqual(emptyContext, {
       slack: {
+        team: { id: "T1" },
         trigger_message: {
+          author: { id: "U1" },
           ts: "1700000000.000001",
           channel: { id: "C1" },
           thread: { ts: "1700000000.000001" },
@@ -740,7 +748,9 @@ describe("Slack Phase 1 trigger provider", () => {
     });
     assert.deepEqual(context, {
       slack: {
+        team: { id: "T1" },
         trigger_message: {
+          author: { id: "U1" },
           ts: "1700000000.000001",
           channel: { id: "C1" },
           thread: { ts: "1700000000.000001" },
@@ -800,7 +810,20 @@ describe("Slack Phase 1 trigger provider", () => {
     );
     const client = createSlackBotClient({
       tokenForWorkspace: () => Promise.resolve("xoxb-secret"),
-      fetch: () => {
+      fetch: (input) => {
+        const url = typeof input === "string" ? new URL(input) : input;
+        const href = url instanceof URL ? url.href : url.url;
+        if (href.includes("/users.info")) {
+          return Promise.resolve(
+            Response.json({
+              ok: true,
+              user: {
+                name: "operator",
+                profile: { display_name: "Op", real_name: "Slack Operator" },
+              },
+            }),
+          );
+        }
         requests += 1;
         if (requests > maximumPageCount) {
           throw new Error("Slack history traversal exceeded its request ceiling");
@@ -841,6 +864,12 @@ describe("Slack Phase 1 trigger provider", () => {
     });
 
     assert.equal(requests, maximumPageCount);
+    assert.deepEqual(context.slack.trigger_message.author, {
+      id: "U1",
+      username: "operator",
+      display_name: "Op",
+      real_name: "Slack Operator",
+    });
     assert.equal(context.slack.thread.status, "incomplete");
     assert.deepEqual(
       context.slack.thread.messages.map((message) => message.content),
@@ -1073,9 +1102,9 @@ class RecordingSlackClient implements SlackBotClient {
     this.reactions.push(`${input.organizationId}:${input.teamId}:remove:${input.name}`);
     return Promise.resolve();
   }
-  lookupUserName(input: { userId: string }): Promise<string | undefined> {
+  lookupUserProfile(input: { userId: string }): Promise<{ username: string } | undefined> {
     this.userLookups.push(input.userId);
-    return Promise.resolve(this.options.username);
+    return Promise.resolve(this.options.username ? { username: this.options.username } : undefined);
   }
   readThreadMessages(input: {
     organizationId: string;

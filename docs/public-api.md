@@ -71,7 +71,7 @@ records Slack's confirmed channel and timestamp alongside the originating trigge
 key. For the following 24 hours, the Slack route for that trigger can reuse the agent, subject to
 its current channel and sender filters. The paired trigger events share integration tools, including
 `slack_post` for in-thread replies. A shared prompt that uses `${{ paseo.context }}` receives
-`null` on manual kickoff, schedule context on a scheduled kickoff, and Slack context on each follow-up.
+`null` on manual kickoff, schedule context on a scheduled kickoff, and Slack context on each follow-up, including the workspace and sender IDs and available profile names.
 
 The Slack app must receive `message.channels` or `message.groups` events to follow replies without a
 mention. Both checked-in app manifests request these events. For an existing app, enable the relevant
