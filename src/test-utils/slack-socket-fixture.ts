@@ -23,8 +23,10 @@ interface SlackFixtureIdentity {
 export async function startSlackSocketFixture(
   opens: SlackOpenBehavior[] = [],
   identity: SlackFixtureIdentity = {},
+  additionalIdentities: readonly SlackFixtureIdentity[] = [],
 ) {
   const pending = [...opens];
+  const identities = [identity, ...additionalIdentities];
   const clients: WebSocket[] = [];
   const transports = new Set<Socket>();
   const unfinished = new Set<Socket>();
@@ -37,9 +39,12 @@ export async function startSlackSocketFixture(
     response.setHeader("content-type", "application/json");
     if (request.url === "/api/apps.connections.open") {
       openCount += 1;
+      const app = identities.find(
+        ({ appToken }) =>
+          appToken === undefined || request.headers.authorization === `Bearer ${appToken}`,
+      );
       const behavior =
-        identity.appToken !== undefined &&
-        request.headers.authorization !== `Bearer ${identity.appToken}`
+        app === undefined
           ? { kind: "slackError" as const, code: "invalid_auth", bodyCanary: "" }
           : (pending.shift() ?? { kind: "socket" });
       if (behavior.kind === "unfinished") {
@@ -55,7 +60,7 @@ export async function startSlackSocketFixture(
         );
       } else {
         const query = new URLSearchParams({
-          app: behavior.appId ?? identity.appId ?? "A123",
+          app: behavior.appId ?? app?.appId ?? "A123",
           ignore: behavior.ignoreClose === true ? "yes" : "no",
           ticket: "ticket-canary",
         });
@@ -63,40 +68,38 @@ export async function startSlackSocketFixture(
       }
       return;
     }
-    if (request.url === "/api/auth.test") {
-      if (
-        identity.botToken !== undefined &&
-        request.headers.authorization !== `Bearer ${identity.botToken}`
-      ) {
+    if (request.url === "/api/auth.test" || request.url?.startsWith("/api/bots.info")) {
+      const bot = identities.find(
+        ({ botToken }) =>
+          botToken === undefined || request.headers.authorization === `Bearer ${botToken}`,
+      );
+      if (bot === undefined) {
         response.end(JSON.stringify({ ok: false, error: "invalid_auth" }));
         return;
       }
-      response.setHeader(
-        "x-oauth-scopes",
-        (identity.scopes ?? SLACK_REQUIRED_BOT_SCOPES).join(","),
-      );
-      response.end(
-        JSON.stringify({
-          ok: true,
-          team_id: identity.teamId ?? "T1",
-          team: "Acme",
-          user_id: identity.botUserId ?? "U1",
-          bot_id: identity.botId ?? "B1",
-        }),
-      );
-      return;
-    }
-    if (request.url?.startsWith("/api/bots.info")) {
-      response.end(
-        JSON.stringify({
-          ok: true,
-          bot: {
-            id: identity.botId ?? "B1",
-            app_id: identity.appId ?? "A123",
-            user_id: identity.botUserId ?? "U1",
-          },
-        }),
-      );
+      if (request.url === "/api/auth.test") {
+        response.setHeader("x-oauth-scopes", (bot.scopes ?? SLACK_REQUIRED_BOT_SCOPES).join(","));
+        response.end(
+          JSON.stringify({
+            ok: true,
+            team_id: bot.teamId ?? "T1",
+            team: "Acme",
+            user_id: bot.botUserId ?? "U1",
+            bot_id: bot.botId ?? "B1",
+          }),
+        );
+      } else {
+        response.end(
+          JSON.stringify({
+            ok: true,
+            bot: {
+              id: bot.botId ?? "B1",
+              app_id: bot.appId ?? "A123",
+              user_id: bot.botUserId ?? "U1",
+            },
+          }),
+        );
+      }
       return;
     }
     response.writeHead(404).end();

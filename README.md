@@ -150,6 +150,27 @@ event-native `reply` tool for progress and final responses. Provider or machine 
 controls every unrelated tool. A read-only provider configuration is defense in depth; Hub output
 authorization remains enforced by the execution MCP server.
 
+### Multiple Slack apps
+
+In **Instance → Apps**, use **Add Slack app** to connect another bot. Each app has its own
+credentials and delivery status, and multiple apps can be installed in the same workspace.
+In the trigger editor, choose an app and workspace under **Connection**. Slack-triggered replies
+use the bot that received the event. For scheduled and manual triggers, choose the bot under
+**Integration tools** when granting Slack access.
+
+For a webhook app, finish OAuth and copy its **Request URL** from **Instance → Apps**. In
+the Slack app’s **Event Subscriptions**, enable events, paste the URL, and save after Slack
+verifies it. Each app has its own Request URL.
+
+Slack shows a native **Working…** indicator in the thread while a triggered agent processes a request.
+The setup manifests enable Slack's Agent messaging experience. For an existing app, open **Agents**
+in the Slack app settings and enable the Agent messaging experience. If Slack prompts you to
+reinstall the app, reauthorize the workspace connection in Hub. For Socket Mode, use
+**Replace credentials** if Slack gives you a new bot token. The bot must be a member of the channel.
+
+Slack apps without Agent messaging use Slack's compatibility indicator, which can expire after two
+minutes. [Slack Agent sessions](https://docs.slack.dev/ai/agent-sessions/)
+
 ### Scoped Slack and Discord tools
 
 Open **Integration tools** in the trigger editor, select an integration, enter channel IDs, and

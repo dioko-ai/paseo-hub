@@ -18,7 +18,11 @@ import { DatabaseUnavailableError } from "../../db/errors.js";
 import type { BindSlackConnectionInput, Database, SlackConnectionRecord } from "../../db/types.js";
 import { reportFailure } from "../../failures/index.js";
 import { createSlackBotClient, type SlackBotClient } from "../../triggers/slack/client.js";
-import { createSlackTriggerProvider } from "../../triggers/slack/provider.js";
+import {
+  createSlackTriggerProvider,
+  type SlackOutputContext,
+} from "../../triggers/slack/provider.js";
+import { createSlackThreadStatus } from "../../triggers/slack/thread-status.js";
 import { organizationBillingUrl } from "../../triggers/failure-notice.js";
 import { createSlackAttachmentResolver } from "../../triggers/slack/attachments.js";
 import { createSlackReplyExecutor } from "../../triggers/slack/reply.js";
@@ -39,6 +43,7 @@ export type SlackRegistrationConfiguration =
       transport: "socket";
       appId: string;
       appToken: string;
+      name?: string;
     }
   | {
       transport: "webhook";
@@ -46,6 +51,7 @@ export type SlackRegistrationConfiguration =
       clientId: string;
       clientSecret: string;
       signingSecret: string;
+      name?: string;
     };
 
 export interface CreateSlackRegistrationOptions {
@@ -136,10 +142,44 @@ export function createSlackRegistration(
   const bot =
     options.botClient ??
     createSlackBotClient({
-      tokenForWorkspace: async (organizationId, teamId) =>
-        (await findSlackBindingForOrganization(database, organizationId, teamId))?.botAccessToken,
+      tokenForWorkspace: async (organizationId, teamId, connectionId) =>
+        (
+          await findSlackBindingForOrganization(
+            database,
+            organizationId,
+            teamId,
+            configuration.appId,
+            connectionId,
+          )
+        )?.botAccessToken,
       ...(options.fetch === undefined ? {} : { fetch: options.fetch }),
     });
+  const threadStatus = createSlackThreadStatus({
+    database,
+    appId: configuration.appId,
+    client: bot,
+  });
+  const scheduleThreadStatus = async (
+    target: Pick<SlackOutputContext, "organizationId" | "teamId" | "channelId" | "threadTs"> & {
+      connectionId?: string | undefined;
+    },
+    create: boolean,
+  ) => {
+    if (bot.setThreadStatus === undefined) return;
+    const binding = await findSlackBindingForOrganization(
+      database,
+      target.organizationId,
+      target.teamId,
+      configuration.appId,
+      target.connectionId,
+    );
+    if (binding === undefined) return;
+    await threadStatus.schedule(
+      { connectionId: binding.id, channelId: target.channelId, threadTs: target.threadTs },
+      create,
+    );
+  };
+
   const connection =
     options.auth === null
       ? slackConnectionStatus(true)
@@ -168,11 +208,26 @@ export function createSlackRegistration(
       ({ configurationStoreForProject, attachments }) =>
         createSlackTriggerProvider({
           configurationStoreForProject,
+          scheduleThreadStatus,
           billingUrlForOrganization: (organizationId) =>
             organizationBillingUrl(database, options.publicBaseUrl!, organizationId),
           ...(attachments === undefined ? {} : { attachments }),
-          botUserIdForWorkspace: async (organizationId, teamId) =>
-            (await findSlackBindingForOrganization(database, organizationId, teamId))?.botUserId,
+          botUserIdForWorkspace: async (organizationId, teamId, connectionId) =>
+            (
+              await findSlackBindingForOrganization(
+                database,
+                organizationId,
+                teamId,
+                configuration.appId,
+                connectionId,
+              )
+            )?.botUserId,
+          useLegacyConversationKey: async (organizationId, connectionId) => {
+            const binding = await database.findSlackConnectionById(organizationId, connectionId);
+            return (
+              binding?.providerApplicationId === configuration.appId && binding.legacy === true
+            );
+          },
           findPostedThread: (organizationId, connectionId, channelId, threadTs) =>
             database.findSlackPostedThread(organizationId, connectionId, channelId, threadTs),
           lastAgentStartInConversation: async (projectId, key) => {
@@ -186,16 +241,36 @@ export function createSlackRegistration(
           client: bot,
         }),
     ],
-    sources: [events],
+    sources: [events, threadStatus.source],
     integrationTools: {
-      slack: createSlackIntegrationTools(database, configuration.appId, options.fetch),
+      slack: createSlackIntegrationTools(
+        database,
+        configuration.appId,
+        options.fetch,
+        async (target) => {
+          try {
+            await threadStatus.schedule(target, false);
+          } catch (error) {
+            reportSlackStatusSchedulingFailure(error);
+          }
+        },
+      ),
     },
     outputs: [
       {
         type: "slack.reply",
         tool: replyOutputTool,
         available: outputContextProvider("slack"),
-        execute: createSlackReplyExecutor({ client: bot }),
+        execute: createSlackReplyExecutor({
+          client: bot,
+          afterReply: async (target) => {
+            try {
+              await scheduleThreadStatus(target, false);
+            } catch (error) {
+              reportSlackStatusSchedulingFailure(error);
+            }
+          },
+        }),
       },
     ],
     requests:
@@ -203,6 +278,14 @@ export function createSlackRegistration(
     attachment: { provider: "slack", resolve: createSlackAttachmentResolver(bot) },
     slackDelivery: { status: () => events.status(), retry: () => events.retry() },
   };
+}
+
+function reportSlackStatusSchedulingFailure(error: unknown) {
+  reportFailure(error, {
+    operation: "slack.thread.status.schedule",
+    component: "triggers",
+    provider: "slack",
+  });
 }
 
 function slackSocketOptions(
@@ -215,9 +298,17 @@ async function findSlackBindingForOrganization(
   database: Database,
   organizationId: string,
   teamId: string,
+  appId: string,
+  connectionId?: string,
 ): Promise<SlackConnectionRecord | undefined> {
-  const binding = await database.findSlackConnectionForOrganization(organizationId, teamId);
-  return binding?.organizationId === organizationId && hasRequiredSlackScopes(binding.scopes)
+  const binding =
+    connectionId === undefined
+      ? await database.findSlackConnectionForOrganization(organizationId, teamId, appId)
+      : await database.findSlackConnectionById(organizationId, connectionId);
+  return binding?.organizationId === organizationId &&
+    binding.teamId === teamId &&
+    binding.providerApplicationId === appId &&
+    hasRequiredSlackScopes(binding.scopes)
     ? binding
     : undefined;
 }
@@ -376,7 +467,10 @@ async function completeAuthorization(
     });
     returnRoute = attempt.returnRoute;
     callbackOrigin = attempt.callbackOrigin;
+    if (attempt.providerApplicationId !== options.configuration.appId)
+      throw new SlackCallbackError();
     const installation = await client.exchangeCode(code);
+    if (installation.appId !== options.configuration.appId) throw new SlackCallbackError();
     await client.verifyInstallation(installation);
     if (!hasRequiredSlackScopes(installation.scopes)) throw new SlackBotVerificationError();
     const binding = slackBinding(state, access, installation);
@@ -395,7 +489,14 @@ async function completeAuthorization(
     } else {
       await options.database.bindSlackConnection(binding);
     }
-    return connectionResult(callbackOrigin, attempt.returnRoute, "slack_connected", "slack");
+    return connectionResult(
+      callbackOrigin,
+      attempt.returnRoute,
+      "slack_connected",
+      "slack",
+      undefined,
+      installation.appId,
+    );
   } catch (error) {
     if (error instanceof SlackBotVerificationError) {
       reportFailure(

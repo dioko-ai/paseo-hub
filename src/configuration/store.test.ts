@@ -1,8 +1,16 @@
 import assert from "node:assert/strict";
 import { describe, it } from "vitest";
 import { dump } from "js-yaml";
-import { compiledConfigurationHash, parseCompiledHubConfig } from "../config/compiler.js";
-import { ProjectConfigurationStore, revisionBundleFiles } from "./store.js";
+import {
+  compileHubConfig,
+  compiledConfigurationHash,
+  parseCompiledHubConfig,
+} from "../config/compiler.js";
+import {
+  ProjectConfigurationStore,
+  resolveTriggerConfigurationForOrganization,
+  revisionBundleFiles,
+} from "./store.js";
 import { createMemoryDatabase } from "../db/memory.js";
 import { enrollTestDaemon, TEST_DAEMON_SLUG } from "../test-utils/project-configuration.js";
 import type {
@@ -391,6 +399,55 @@ describe("ProjectConfigurationStore resource compilation", () => {
         },
       ],
     });
+  });
+
+  it("keeps an implicit legacy Slack trigger with its original app", async () => {
+    const database = createMemoryDatabase();
+    await enrollTestDaemon(database);
+    const original = { ...slack, providerApplicationId: "A1", legacy: true };
+    const additional = {
+      ...slack,
+      id: "00000000-0000-4000-8000-000000000009",
+      slug: "slack-additional",
+      providerApplicationId: "A2",
+      legacy: false,
+    };
+    database.organizationConnectionUsage = async () => ({
+      github: [],
+      slack: [additional, original],
+      discord: [],
+      linear: [],
+    });
+    const authored = compileHubConfig(slackConfiguration({}));
+
+    const existing = await resolveTriggerConfigurationForOrganization(database, "org_1", authored, {
+      preserveLegacySlackSelection: true,
+    });
+    assert.ok(existing.success);
+    assert.equal(existing.configuration.triggers[0]?.filters?.slackAppId, "A1");
+    assert.deepEqual(
+      existing.routes.map(({ connectionId }) => connectionId),
+      [original.id],
+    );
+
+    const unqualified = await resolveTriggerConfigurationForOrganization(
+      database,
+      "org_1",
+      authored,
+    );
+    assert.ok(!unqualified.success);
+    assert.match(unqualified.issues[0]?.message ?? "", /choose a slack connection/iu);
+
+    const explicit = await resolveTriggerConfigurationForOrganization(
+      database,
+      "org_1",
+      compileHubConfig(slackConfiguration({ connection: additional.slug })),
+    );
+    assert.ok(explicit.success);
+    assert.deepEqual(
+      explicit.routes.map(({ connectionId }) => connectionId),
+      [additional.id],
+    );
   });
 
   it("reports an unknown Discord slug with the connected guild candidates", async () => {

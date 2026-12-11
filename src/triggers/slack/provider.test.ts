@@ -218,7 +218,7 @@ describe("Slack Phase 1 trigger provider", () => {
     assert.equal(match.outputContext.messageTs, "1700000000.000001");
   });
 
-  it("keeps provider reactions idempotent across the durable lifecycle hooks", async () => {
+  it("queues the thread on acceptance and again on completion", async () => {
     const database = createMemoryDatabase();
     const { project, revision, store } = await createActiveProjectConfiguration(
       database,
@@ -232,21 +232,27 @@ describe("Slack Phase 1 trigger provider", () => {
       configurationStoreForProject: () => store,
       botUserIdForWorkspace: () => Promise.resolve("UBOT"),
       client,
+      scheduleThreadStatus: (target, create) => client.recordStatusRequest(target, create),
     });
     const match = (await provider.match(external(project.id, revision.id)))[0];
     if (!isAcceptedTriggerProviderMatch(match)) throw new Error("expected accepted match");
-    await provider.onDispatchAccepted?.(match.triggerContext, match.outputContext);
-    await provider.onAgentExecutionStarted?.(match.triggerContext, match.outputContext);
-    await provider.onAgentExecutionCompleted?.(match.triggerContext, match.outputContext, {
-      status: "succeeded",
-    });
-    assert.deepEqual(client.reactions, [
-      "org-1:T1:add:eyes",
-      "org-1:T1:remove:eyes",
-      "org-1:T1:add:hourglass_flowing_sand",
-      "org-1:T1:remove:hourglass_flowing_sand",
-      "org-1:T1:add:white_check_mark",
-    ]);
+    const accepted = await provider.onDispatchAccepted?.(match.triggerContext, match.outputContext);
+    const started = await provider.onAgentExecutionStarted?.(
+      match.triggerContext,
+      match.outputContext,
+      accepted ?? null,
+    );
+    await provider.onAgentExecutionCompleted?.(
+      match.triggerContext,
+      match.outputContext,
+      { status: "succeeded" },
+      started ?? null,
+    );
+    assert.deepEqual(
+      client.statuses.map(({ processing }) => processing),
+      [true, false],
+    );
+    assert.deepEqual(client.reactions, []);
   });
 
   it("follows a thread reply only while an agent started there in the last day", async () => {
@@ -292,6 +298,82 @@ describe("Slack Phase 1 trigger provider", () => {
     }
     assert.deepEqual(results, [1, "trigger_filters_rejected", "trigger_filters_rejected"]);
     assert.equal(lookups[0], JSON.stringify(["slack", "T1", "C1", "1700000000.000001"]));
+  });
+
+  it("keeps same-thread follow-ups and status with their exact Slack installation", async () => {
+    const database = createMemoryDatabase();
+    const { project, revision, store } = await createActiveProjectConfiguration(
+      database,
+      configuration(),
+      { organizationId: "org-1" },
+    );
+    const original = await store.getRevision(revision.id);
+    assert.ok(original);
+    const firstConnection = "11111111-1111-4111-8111-111111111111";
+    const secondConnection = "22222222-2222-4222-8222-222222222222";
+    const [trigger] = original.configuration.triggers;
+    assert.ok(trigger);
+    const filters = { ...trigger.filters, follow_threads: true };
+    store.getRevision = async () => ({
+      ...original,
+      configuration: {
+        ...original.configuration,
+        triggers: [
+          { ...trigger, name: "legacy", filters },
+          { ...trigger, name: "second", filters: { ...filters, connectionId: secondConnection } },
+        ],
+      },
+    });
+    const client = new RecordingSlackClient();
+    const conversationKeys: string[] = [];
+    const provider = createSlackTriggerProvider({
+      configurationStoreForProject: () => store,
+      botUserIdForWorkspace: async (_org, _team, connectionId) => {
+        if (connectionId === firstConnection) return "UBOT";
+        if (connectionId === secondConnection) return "USECOND";
+        return undefined;
+      },
+      useLegacyConversationKey: async (_org, connectionId) => connectionId === firstConnection,
+      lastAgentStartInConversation: async (_projectId, key) => {
+        conversationKeys.push(key);
+        return new Date();
+      },
+      client,
+      scheduleThreadStatus: (target, create) => client.recordStatusRequest(target, create),
+    });
+    const event = external(project.id, revision.id, {
+      content: "follow up",
+      messageTs: "1700000000.000002",
+    });
+    for (const [connectionId, appId, triggerName] of [
+      [firstConnection, "A1", "legacy"],
+      [secondConnection, "A2", "second"],
+    ] as const) {
+      const matches = await provider.match({
+        ...event,
+        connectionId,
+        payload: { ...event.payload, channelType: "channel", mentioned: false, appId },
+      });
+      assert.ok(typeof matches !== "string");
+      assert.equal(matches.length, 1);
+      const match = matches[0];
+      assert.ok(isAcceptedTriggerProviderMatch(match));
+      assert.equal(match.triggerName, triggerName);
+      assert.equal(match.outputContext.connectionId, connectionId);
+      assert.equal(match.conversation?.key, conversationKeys.at(-1));
+      await provider.onDispatchAccepted?.(match.triggerContext, match.outputContext);
+    }
+    assert.deepEqual(conversationKeys, [
+      JSON.stringify(["slack", "T1", "C1", "1700000000.000001"]),
+      JSON.stringify(["slack", "T1", secondConnection, "C1", "1700000000.000001"]),
+    ]);
+    assert.deepEqual(
+      client.statuses.map(({ connectionId, threadTs }) => ({ connectionId, threadTs })),
+      [
+        { connectionId: firstConnection, threadTs: "1700000000.000001" },
+        { connectionId: secondConnection, threadTs: "1700000000.000001" },
+      ],
+    );
   });
 
   it("keeps a root Slack mention as the reply thread root", async () => {
@@ -356,31 +438,43 @@ describe("Slack Phase 1 trigger provider", () => {
     ]);
   });
 
-  it("propagates terminal Slack reaction and notice failures", async () => {
+  it("keeps failure notices independent of status scheduling", async () => {
     const database = createMemoryDatabase();
     const { project, revision, store } = await createActiveProjectConfiguration(
       database,
       configuration(),
       { organizationId: "org-1" },
     );
-    const reactionFailure = new RecordingSlackClient({ failAddReaction: "white_check_mark" });
-    const reactionProvider = createSlackTriggerProvider({
+    const client = new RecordingSlackClient({ failStatus: "active" });
+    const provider = createSlackTriggerProvider({
       configurationStoreForProject: () => store,
       botUserIdForWorkspace: () => Promise.resolve("UBOT"),
-      client: reactionFailure,
+      client,
+      scheduleThreadStatus: (target, create) => client.recordStatusRequest(target, create),
     });
-    const match = (await reactionProvider.match(external(project.id, revision.id)))[0];
+    const match = (await provider.match(external(project.id, revision.id)))[0];
     if (!isAcceptedTriggerProviderMatch(match)) throw new Error("expected accepted match");
+    const state = await provider.onDispatchAccepted!(match.triggerContext, match.outputContext);
 
-    await assert.rejects(async () => {
-      await reactionProvider.onAgentExecutionCompleted!(match.triggerContext, match.outputContext, {
-        status: "succeeded",
-      });
-    }, /slack add reaction failed/u);
-    assert.deepEqual(reactionFailure.reactions, [
-      "org-1:T1:remove:hourglass_flowing_sand",
-      "org-1:T1:add:white_check_mark",
-    ]);
+    await provider.onAgentExecutionCompleted!(
+      match.triggerContext,
+      match.outputContext,
+      { status: "succeeded" },
+      state ?? null,
+    );
+
+    await provider.onAgentExecutionFailed!(
+      match.triggerContext,
+      match.outputContext,
+      "boom",
+      state ?? null,
+    );
+    assert.equal(client.messages[0]?.content, "Paseo agent failed: boom");
+    assert.deepEqual(
+      client.statuses.map(({ processing }) => processing),
+      [true, false, false, false],
+    );
+    assert.deepEqual(client.reactions, []);
 
     const noticeFailure = new RecordingSlackClient({ failMessages: true });
     const noticeProvider = createSlackTriggerProvider({
@@ -388,18 +482,80 @@ describe("Slack Phase 1 trigger provider", () => {
       botUserIdForWorkspace: () => Promise.resolve("UBOT"),
       client: noticeFailure,
     });
-    await assert.rejects(async () => {
-      await noticeProvider.onAgentExecutionFailed!(
-        match.triggerContext,
-        match.outputContext,
-        "boom",
-      );
-    }, /slack message failed/u);
-    assert.deepEqual(noticeFailure.reactions, [
-      "org-1:T1:remove:eyes",
-      "org-1:T1:remove:hourglass_flowing_sand",
-      "org-1:T1:add:x",
-    ]);
+    await assert.rejects(
+      () =>
+        noticeProvider.onAgentExecutionFailed!(match.triggerContext, match.outputContext, "boom", {
+          phase: "started",
+        }),
+      /slack message failed/u,
+    );
+    assert.deepEqual(noticeFailure.reactions, ["org-1:T1:remove:hourglass_flowing_sand"]);
+    assert.deepEqual(noticeFailure.statuses, []);
+  });
+
+  it("tries scheduling again on agent start when dispatch could not queue status", async () => {
+    const database = createMemoryDatabase();
+    const { project, revision, store } = await createActiveProjectConfiguration(
+      database,
+      configuration(),
+      { organizationId: "org-1" },
+    );
+    const client = new RecordingSlackClient({ failStatus: "all" });
+    const provider = createSlackTriggerProvider({
+      configurationStoreForProject: () => store,
+      botUserIdForWorkspace: () => Promise.resolve("UBOT"),
+      client,
+      scheduleThreadStatus: (target, create) => client.recordStatusRequest(target, create),
+    });
+    const match = (await provider.match(external(project.id, revision.id)))[0];
+    if (!isAcceptedTriggerProviderMatch(match)) throw new Error("expected accepted match");
+    const state = await provider.onDispatchAccepted!(match.triggerContext, match.outputContext);
+    assert.equal(state, null);
+    const started = await provider.onAgentExecutionStarted!(
+      match.triggerContext,
+      match.outputContext,
+      state,
+    );
+    assert.deepEqual(started, state);
+    await provider.onAgentExecutionCompleted!(
+      match.triggerContext,
+      match.outputContext,
+      { status: "succeeded" },
+      state,
+    );
+    assert.deepEqual(
+      client.statuses.map(({ processing }) => processing),
+      [true, true, false],
+    );
+    assert.deepEqual(client.reactions, []);
+  });
+
+  it("queues status cleanup when the daemon is revoked", async () => {
+    const database = createMemoryDatabase();
+    const { project, revision, store } = await createActiveProjectConfiguration(
+      database,
+      configuration(),
+      { organizationId: "org-1" },
+    );
+    const client = new RecordingSlackClient();
+    const provider = createSlackTriggerProvider({
+      configurationStoreForProject: () => store,
+      botUserIdForWorkspace: () => Promise.resolve("UBOT"),
+      client,
+      scheduleThreadStatus: (target, create) => client.recordStatusRequest(target, create),
+    });
+    const match = (await provider.match(external(project.id, revision.id)))[0];
+    if (!isAcceptedTriggerProviderMatch(match)) throw new Error("expected accepted match");
+    const state = await provider.onMachineTerminated!(match.triggerContext, "daemon_revoked", {
+      status: "processing",
+    });
+
+    assert.equal(state, null);
+    assert.deepEqual(
+      client.statuses.map(({ threadTs, processing }) => ({ threadTs, processing })),
+      [{ threadTs: match.outputContext.threadTs, processing: false }],
+    );
+    assert.deepEqual(client.messages, []);
   });
 
   it("defers routed thread hydration until context materialization", async () => {
@@ -1060,6 +1216,7 @@ function external(
 
 class RecordingSlackClient implements SlackBotClient {
   reactions: string[] = [];
+  statuses: Parameters<NonNullable<SlackBotClient["setThreadStatus"]>>[0][] = [];
   messages: Array<{
     organizationId: string;
     teamId: string;
@@ -1074,7 +1231,7 @@ class RecordingSlackClient implements SlackBotClient {
   constructor(
     private readonly options: {
       threadMessages?: SlackThreadMessage[];
-      failAddReaction?: string;
+      failStatus?: "processing" | "active" | "all";
       failMessages?: boolean;
       failThreadRead?: boolean;
       threadComplete?: boolean;
@@ -1091,10 +1248,22 @@ class RecordingSlackClient implements SlackBotClient {
     return Promise.resolve();
   }
 
-  addReaction(input: { organizationId: string; teamId: string; name: string }): Promise<void> {
+  addReaction(input: Parameters<SlackBotClient["addReaction"]>[0]): Promise<void> {
     this.reactions.push(`${input.organizationId}:${input.teamId}:add:${input.name}`);
-    if (this.options.failAddReaction === input.name)
-      return Promise.reject(new Error("slack add reaction failed"));
+    return Promise.resolve();
+  }
+
+  recordStatusRequest(
+    target: Omit<(typeof this.statuses)[number], "processing">,
+    processing: boolean,
+  ): Promise<void> {
+    this.statuses.push({ ...target, processing });
+    if (
+      this.options.failStatus === "all" ||
+      this.options.failStatus === (processing ? "processing" : "active")
+    ) {
+      return Promise.reject(new Error("slack status failed"));
+    }
     return Promise.resolve();
   }
 

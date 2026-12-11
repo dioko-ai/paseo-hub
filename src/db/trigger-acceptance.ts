@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import type { Locks } from "./runtime/locks/index.js";
 import { and, eq, isNull, or, lte, sql, isNotNull } from "drizzle-orm";
 import { linearConnectionRequiresReauthorization } from "../providers/linear/client.js";
@@ -55,16 +56,34 @@ export class ProviderEventAcceptanceRepository {
     provider: "github" | "slack" | "discord" | "linear",
     externalId: number | string,
     resourceId: number | string | undefined,
-    input: ProviderEventEvidence,
+    evidence: ProviderEventEvidence,
   ): Promise<ProviderEventAcceptance> {
     return this.runtime.transaction(async (runtimeTransaction) => {
       const transaction = runtimeTransaction.drizzle();
-      const connection = await findConnection(transaction, provider, externalId);
+      const connection = await findConnection(
+        transaction,
+        provider,
+        externalId,
+        evidence.providerApplicationId ?? undefined,
+      );
       if (connection === undefined) {
-        return { status: "dropped", receiptId: input.deliveryId, reason: `${provider}_unbound` };
+        return { status: "dropped", receiptId: evidence.deliveryId, reason: `${provider}_unbound` };
       }
 
-      const existing = await findReceipt(transaction, input, connection.organizationId);
+      const input =
+        provider === "slack" && "legacy" in connection
+          ? slackReceiptEvidence(evidence, {
+              id: connection.id,
+              legacy: connection.legacy !== false,
+            })
+          : evidence;
+      const slackConnectionId = provider === "slack" ? connection.id : undefined;
+      const existing = await findReceipt(
+        transaction,
+        input,
+        connection.organizationId,
+        slackConnectionId,
+      );
       if (existing !== undefined) return replayProviderReceipt(existing);
 
       const dropReason =
@@ -81,7 +100,12 @@ export class ProviderEventAcceptanceRepository {
         input: dropReason === undefined ? input : { ...input, dropReason },
       });
       if (!receipt.inserted) {
-        const existingReceipt = await findReceipt(transaction, input, connection.organizationId);
+        const existingReceipt = await findReceipt(
+          transaction,
+          input,
+          connection.organizationId,
+          slackConnectionId,
+        );
         if (existingReceipt === undefined) throw new Error("provider receipt unavailable");
         return replayProviderReceipt(existingReceipt);
       }
@@ -478,6 +502,7 @@ async function findReceipt(
   transaction: HubTransaction,
   input: ProviderEventEvidence,
   organizationId: string,
+  slackConnectionId?: string,
 ) {
   const [receipt] = await transaction
     .select()
@@ -485,6 +510,21 @@ async function findReceipt(
     .where(
       and(
         eq(schema.providerEventReceipts.organizationId, organizationId),
+        slackConnectionId === undefined
+          ? undefined
+          : and(
+              eq(schema.providerEventReceipts.provider, "slack"),
+              eq(schema.providerEventReceipts.connectionId, slackConnectionId),
+              input.providerApplicationId == null
+                ? undefined
+                : or(
+                    isNull(schema.providerEventReceipts.providerApplicationId),
+                    eq(
+                      schema.providerEventReceipts.providerApplicationId,
+                      input.providerApplicationId,
+                    ),
+                  ),
+            ),
         input.signatureHash === undefined || input.signatureHash === null
           ? eq(schema.providerEventReceipts.deliveryId, input.deliveryId)
           : or(
@@ -558,10 +598,30 @@ function selectFirstRoutePerProject<Route extends { projectId: string }>(
   return [...selected.values()];
 }
 
+/** Keep the original installation's durable receipt keys stable across upgrades. */
+export function slackReceiptEvidence<T extends ProviderEventEvidence>(
+  evidence: T,
+  connection: { id: string; legacy?: boolean },
+): T {
+  if (connection.legacy !== false || evidence.providerApplicationId == null) return evidence;
+  const signatureHash =
+    evidence.signatureHash == null
+      ? evidence.signatureHash
+      : createHash("sha256")
+          .update(JSON.stringify(["slack", connection.id, evidence.signatureHash]))
+          .digest("hex");
+  return {
+    ...evidence,
+    deliveryId: `slack:${connection.id}:${evidence.deliveryId}`,
+    ...(signatureHash === undefined ? {} : { signatureHash }),
+  };
+}
+
 async function findConnection(
   transaction: HubTransaction,
   provider: "github" | "slack" | "discord" | "linear",
   externalId: number | string,
+  slackAppId?: string,
 ) {
   if (provider === "github") {
     const [row] = await transaction
@@ -576,15 +636,23 @@ async function findConnection(
     return row;
   }
   if (provider === "slack") {
-    const [row] = await transaction
+    const rows = await transaction
       .select({
         id: schema.slackConnections.id,
         organizationId: schema.slackConnections.organizationId,
+        legacy: schema.slackConnections.legacy,
       })
       .from(schema.slackConnections)
-      .where(eq(schema.slackConnections.teamId, String(externalId)))
-      .limit(1);
-    return row;
+      .where(
+        and(
+          eq(schema.slackConnections.teamId, String(externalId)),
+          slackAppId === undefined
+            ? undefined
+            : eq(schema.slackConnections.providerApplicationId, slackAppId),
+        ),
+      )
+      .limit(2);
+    return rows.length === 1 ? rows[0] : undefined;
   }
   if (provider === "linear") {
     const [row] = await transaction
@@ -642,7 +710,12 @@ async function claimProviderReceipt(
     .returning({ id: schema.providerEventReceipts.id });
   if (receipt !== undefined) return { id: receipt.id, inserted: true };
 
-  const existing = await findReceipt(transaction, input.input, input.organizationId);
+  const existing = await findReceipt(
+    transaction,
+    input.input,
+    input.organizationId,
+    input.provider === "slack" ? (input.connectionId ?? undefined) : undefined,
+  );
   if (existing === undefined) throw new Error("provider receipt unavailable");
   return { id: existing.id, inserted: false };
 }

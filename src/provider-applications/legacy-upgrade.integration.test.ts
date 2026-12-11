@@ -1,4 +1,7 @@
 import assert from "node:assert/strict";
+import { createHmac } from "node:crypto";
+import type { AuthServer } from "../auth/server.js";
+import { createDatabase } from "../db/pg.js";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -22,6 +25,7 @@ import {
   type ProviderRuntimeCandidate,
   type ProviderRuntimeOwner,
 } from "./index.js";
+import { DynamicProviderRuntime } from "./internal/runtime-owner.js";
 
 const roots: string[] = [];
 const migrations = readMigrationFiles({ migrationsFolder: join(process.cwd(), "drizzle") });
@@ -37,15 +41,14 @@ describe("pre-provider-app connection upgrade", () => {
     try {
       await seedLegacySlackApplication(fixture.bundle);
       await fixture.bundle.runtime.migrate();
-      const saved = await createProviderApplicationStore(
-        fixture.bundle.runtime,
-        fixture.bundle.locks,
-      ).read("slack");
+      const store = createProviderApplicationStore(fixture.bundle.runtime, fixture.bundle.locks);
+      const saved = await store.read("slack");
       assert.deepEqual(saved?.configuration, ENVIRONMENT_APPLICATIONS.slack);
       assert.equal(saved?.version, 4);
-      const connections = await createProviderApplicationInventory(
-        fixture.bundle.runtime,
-      ).connectedIdentities("slack");
+      assert.equal(saved?.slackActive, true);
+      assert.equal(saved?.legacySlackApp, true);
+      const inventory = createProviderApplicationInventory(fixture.bundle.runtime);
+      const connections = await inventory.connectedIdentities("slack");
       assert.deepEqual(
         connections.map(({ id: _id, ...connection }) => connection),
         [{ name: "Legacy Slack", applicationId: "slack-app", status: "connected" }],
@@ -54,10 +57,84 @@ describe("pre-provider-app connection upgrade", () => {
         "select team_id from slack_connections where provider_application_id = 'slack-app'",
       );
       assert.equal(binding.rows[0]?.team_id, "legacy-team");
+
+      const unused = () =>
+        Promise.reject(new Error("authorization is not needed for webhook delivery"));
+      const auth: AuthServer = {
+        handle: unused,
+        resources: unused,
+        resolveOrganizationAccess: unused,
+        resolveAccount: unused,
+        rejectCookieMutation: () => undefined,
+        close: () => Promise.resolve(),
+      };
+      const origin = "https://hub.example.test";
+      const runtime = new DynamicProviderRuntime({
+        database: createDatabase(fixture.bundle.runtime, fixture.bundle.locks),
+        auth,
+        applicationBaseUrl: origin,
+      });
+      const failures = await activateProviderApplicationsAtStartup({
+        store,
+        environment: {},
+        runtime,
+        verifier: {
+          verify: (_provider, configuration) => Promise.resolve(identity(configuration)),
+        },
+        inventory,
+        callbackOrigin: origin,
+      });
+      assert.deepEqual(failures, []);
+      assert.equal(runtime.ownsLegacySlackEndpoint("slack-app"), true);
+      const webhook = runtime
+        .registrations()
+        .flatMap(({ requests }) => requests)
+        .find(({ name }) => name === "slack.events");
+      assert.ok(webhook);
+      const timestamp = String(Math.floor(Date.now() / 1000));
+      const body = JSON.stringify({ type: "url_verification", challenge: "legacy-challenge" });
+      const digest = createHmac("sha256", "slack-signing-secret")
+        .update(`v0:${timestamp}:${body}`)
+        .digest("hex");
+      const response = await webhook.handle(
+        new Request(`${origin}/api/integrations/slack/events`, {
+          method: "POST",
+          headers: {
+            "content-type": "application/json",
+            "x-slack-request-timestamp": timestamp,
+            "x-slack-signature": `v0=${digest}`,
+          },
+          body,
+        }),
+      );
+      assert.equal(response.status, 200);
+      assert.deepEqual(await response.json(), { challenge: "legacy-challenge" });
     } finally {
       await fixture.close();
     }
   }, 120_000);
+
+  it("keeps the existing Slack activation ahead of historical saved credentials", async () => {
+    const fixture = await databaseBeforeSocketMode();
+    try {
+      await seedLegacySlackApplication(fixture.bundle);
+      await fixture.bundle.runtime.query(
+        `insert into runtime_provider_activation
+           (provider, provider_application_id, configuration_version)
+         values ('slack', 'environment-app', 0)`,
+      );
+      await fixture.bundle.runtime.migrate();
+
+      const activations = await fixture.bundle.runtime.query(
+        "select app_id, configuration_version, legacy from runtime_slack_app_activation",
+      );
+      assert.deepEqual(activations.rows, [
+        { app_id: "environment-app", configuration_version: 0, legacy: true },
+      ]);
+    } finally {
+      await fixture.close();
+    }
+  });
 
   it.each(["PGlite", "PostgreSQL"] as const)(
     "gives concurrent legacy identity claims one durable winner in %s",

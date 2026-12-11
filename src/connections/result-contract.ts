@@ -49,6 +49,7 @@ export interface ConnectionReturn {
   result: ConnectionResult;
   /** Failure report ID, present only when the result is Hub's own fault. */
   reference?: string;
+  appId?: string;
 }
 
 export type ConnectionReturnCopy =
@@ -64,13 +65,19 @@ export type ConnectionReturnCopy =
  */
 export const INTEGRATIONS_RETURN_ROUTE = "/integrations";
 
-const RETURN_PARAMS = { provider: "app", result: "result", reference: "reference" } as const;
+const RETURN_PARAMS = {
+  provider: "app",
+  result: "result",
+  reference: "reference",
+  appId: "appId",
+} as const;
 
 /** The query the connections landing route accepts and forwards untouched. */
 export const connectionReturnSearchSchema = z.object({
   [RETURN_PARAMS.provider]: z.string().optional(),
   [RETURN_PARAMS.result]: z.string().optional(),
   [RETURN_PARAMS.reference]: z.string().optional(),
+  [RETURN_PARAMS.appId]: z.string().optional(),
 });
 
 export function connectionReturnUrl(
@@ -82,6 +89,7 @@ export function connectionReturnUrl(
   url.searchParams.set(RETURN_PARAMS.provider, value.provider);
   url.searchParams.set(RETURN_PARAMS.result, value.result);
   if (value.reference !== undefined) url.searchParams.set(RETURN_PARAMS.reference, value.reference);
+  if (value.appId !== undefined) url.searchParams.set(RETURN_PARAMS.appId, value.appId);
   return url;
 }
 
@@ -97,10 +105,12 @@ export function readConnectionReturn(url: URL): ConnectionReturn | undefined {
   const result = url.searchParams.get(RETURN_PARAMS.result);
   if (!provider.success || result === null) return undefined;
   const reference = url.searchParams.get(RETURN_PARAMS.reference);
+  const appId = url.searchParams.get(RETURN_PARAMS.appId);
   return {
     provider: provider.data,
     result: connectionResultSchema.catch("connection_unavailable").parse(result),
     ...(reference === null ? {} : { reference }),
+    ...(appId === null ? {} : { appId }),
   };
 }
 

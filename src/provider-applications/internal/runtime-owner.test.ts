@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { describe, it } from "vitest";
 import type { AuthServer } from "../../auth/server.js";
 import { createMemoryDatabase } from "../../db/memory.js";
@@ -190,10 +191,122 @@ describe("dynamic provider runtime", () => {
     assert.deepEqual(await response.json(), { url: "https://provider.test/A2" });
   });
 
+  it("disconnects inactive Slack installations locally and delegates active ones to their app", async () => {
+    const database = createMemoryDatabase();
+    const activeId = "d1b67db7-5e43-467e-a18d-80a86dade8b8";
+    const inactiveId = "1ba3a676-6c7b-47d1-8d1d-00f6f405f04c";
+    const organization = { id: "org", name: "Organization", slug: "org" };
+    const localDisconnects: unknown[] = [];
+    const runtimeDisconnects: string[] = [];
+    let role: "admin" | "member" = "admin";
+    database.resolveTenantRouteAccess = async () => ({
+      organization,
+      membership: { id: "membership", role },
+    });
+    database.findSlackConnectionById = async (organizationId, id) => ({
+      id,
+      organizationId,
+      providerApplicationId: id === activeId ? "active-app" : "inactive-app",
+      slug: "fixture",
+      teamId: "T1",
+      teamName: "Workspace",
+      botUserId: "U1",
+      botAccessToken: "fixture",
+      scopes: [],
+    });
+    database.disconnectConnection = async (provider, connectionId, access) => {
+      localDisconnects.push({ provider, connectionId, access });
+      return { provider: "slack", teamId: "T1", botAccessToken: "fixture" };
+    };
+    const runtime = new DynamicProviderRuntime({
+      database,
+      auth: {
+        ...testAuth(),
+        resolveAccount: async () => ({
+          account: { id: "user", name: "User", email: "user@example.test" },
+          session: { id: "session", activeOrganizationId: organization.id },
+          isInstanceOperator: false,
+        }),
+      },
+      applicationBaseUrl: "https://hub.test",
+      registrationFactory: ({ configuration }) => {
+        const appId = configurationId(configuration);
+        const registration = connectionRegistration("slack", appId);
+        return {
+          ...registration,
+          connection: {
+            ...registration.connection,
+            actions: {
+              ...registration.connection.actions,
+              disconnect: async () => {
+                runtimeDisconnects.push(appId);
+                return Response.json({ disconnected: true });
+              },
+            },
+          },
+        };
+      },
+    });
+    const active = await runtime.prepare(
+      "slack",
+      slackConfiguration("active-app"),
+      "https://hub.test",
+      { provider: "slack", id: "active-app", name: "Active" },
+      1,
+      {
+        activateConfiguration: false,
+        expectedConfigurationVersion: undefined,
+        legacySlackApp: false,
+      },
+    );
+    active.publish();
+
+    const stable = runtime.registrations().find(({ connection }) => connection.name === "slack")!;
+    const disconnect = (id: string) =>
+      stable.connection.actions["disconnect"]!(
+        new Request(`https://hub.test/disconnect?organizationSlug=org&connectionId=${id}`, {
+          method: "POST",
+        }),
+      );
+
+    assert.deepEqual(await (await disconnect(inactiveId)).json(), { disconnected: true });
+    assert.deepEqual(localDisconnects, [
+      {
+        provider: "slack",
+        connectionId: inactiveId,
+        access: {
+          sessionId: "session",
+          userId: "user",
+          membershipId: "membership",
+          organizationId: "org",
+          returnRoute: "/o/org/integrations",
+        },
+      },
+    ]);
+    assert.deepEqual(runtimeDisconnects, []);
+
+    assert.deepEqual(await (await disconnect(activeId)).json(), { disconnected: true });
+    assert.deepEqual(runtimeDisconnects, ["active-app"]);
+    role = "member";
+    assert.equal((await disconnect(inactiveId)).status, 403);
+    assert.equal(localDisconnects.length, 1);
+  });
+
   it("routes replies and attachments through the active registration", async () => {
     const used: string[] = [];
     const stopped: string[] = [];
     const database = createMemoryDatabase();
+    database.findSlackConnectionById = async (organizationId, id) => ({
+      id,
+      organizationId,
+      providerApplicationId: "A2",
+      slug: "fixture",
+      teamId: "T1",
+      teamName: "Fixture",
+      botUserId: "U1",
+      botAccessToken: "xoxb-fixture",
+      scopes: [],
+    });
     const runtime = new DynamicProviderRuntime({
       database,
       auth: testAuth(),
@@ -546,7 +659,7 @@ describe("dynamic provider runtime", () => {
     });
   }
 
-  it("reconstructs callbacks from the configuration version and origin that began OAuth", async () => {
+  it("rejects a stale Slack OAuth callback before using another app", async () => {
     const database = createMemoryDatabase();
     database.findConnectionAttemptConfiguration = () =>
       Promise.resolve({
@@ -581,7 +694,104 @@ describe("dynamic provider runtime", () => {
       new Request("https://hub.test/callback?state=attempt-state"),
     );
 
-    assert.deepEqual(await response.json(), { callbackFor: "old" });
+    assert.equal(response.status, 409);
+  });
+
+  it("keeps independently activated Slack apps and equal-version callbacks isolated", async () => {
+    const database = createMemoryDatabase();
+    const attempts = new Map(
+      ["A1", "A2"].map((appId) => [
+        createHash("sha256").update(appId).digest("hex"),
+        {
+          providerApplicationId: appId,
+          configurationVersion: 1,
+          callbackOrigin: "https://hub.test",
+          configurationSnapshot: slackConfiguration(appId),
+          expectedConfigurationVersion: null,
+          activateConfiguration: false,
+        },
+      ]),
+    );
+    database.findConnectionAttemptConfiguration = async (state) => attempts.get(state);
+    const lifecycle: string[] = [];
+    const runtime = new DynamicProviderRuntime({
+      database,
+      auth: testAuth(),
+      applicationBaseUrl: "https://hub.test",
+      registrationFactory: ({ provider, configuration, configurationVersion, callbackOrigin }) => {
+        const appId = configurationId(configuration);
+        return {
+          ...connectionRegistration(provider, appId),
+          configurationSnapshot: { version: configurationVersion, callbackOrigin },
+          sources: [
+            {
+              start: async () => {
+                lifecycle.push(`start:${appId}`);
+              },
+              stop: async () => {
+                lifecycle.push(`stop:${appId}`);
+              },
+            },
+          ],
+          requests: [{ name: "slack.events", handle: async () => new Response(appId) }],
+          slackDelivery: {
+            status: () => ({ state: "stopped" }),
+            retry: async () => {
+              lifecycle.push(`retry:${appId}`);
+            },
+          },
+        };
+      },
+    });
+    const registration = runtime.registrations().find((app) => app.connection.name === "slack")!;
+    await registration.sources[0]!.start(async () => {});
+    const publish = async (appId: string, version: number) => {
+      const candidate = await runtime.prepare(
+        "slack",
+        slackConfiguration(appId),
+        "https://hub.test",
+        { provider: "slack", id: appId, name: appId },
+        version,
+        {
+          expectedConfigurationVersion: undefined,
+          activateConfiguration: false,
+          legacySlackApp: appId === "A1",
+        },
+      );
+      await candidate.start();
+      candidate.publish();
+    };
+    await publish("A1", 1);
+    await publish("A2", 1);
+
+    const webhook = (request: Request) => registration.requests[0]!.handle(request);
+    assert.equal(await (await webhook(new Request("https://hub.test/events"))).text(), "A1");
+    assert.equal(
+      await (await webhook(new Request("https://hub.test/events?appId=A2"))).text(),
+      "A2",
+    );
+    assert.equal((await webhook(new Request("https://hub.test/events?appId=unknown"))).status, 404);
+
+    for (const appId of ["A1", "A2"]) {
+      const response = await registration.connection.actions["callback"]!(
+        new Request(`https://hub.test/callback?state=${appId}`),
+      );
+      assert.deepEqual(await response.json(), { callbackFor: appId });
+    }
+
+    await runtime.slackDelivery("A2")?.retry();
+    await publish("A2", 2);
+    assert.deepEqual(lifecycle, ["start:A1", "start:A2", "retry:A2", "start:A2", "stop:A2"]);
+    assert.equal(
+      (
+        await registration.connection.actions["callback"]!(
+          new Request("https://hub.test/callback?state=A2"),
+        )
+      ).status,
+      409,
+    );
+    assert.equal(await (await webhook(new Request("https://hub.test/events"))).text(), "A1");
+    await registration.sources[0]!.stop();
   });
 
   it("rejects unpublished and retired source events so the provider retries them", async () => {

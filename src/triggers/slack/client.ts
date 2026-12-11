@@ -50,6 +50,13 @@ const SLACK_API_TIMEOUT_MS = 10_000;
 const SLACK_THREAD_REPLIES_MAX_PAGES = 10;
 const SLACK_THREAD_CONTEXT_LIMIT = 50;
 const SLACK_REACTION_TARGET_GONE = ["message_not_found", "channel_not_found"] as const;
+const SLACK_AGENT_SESSIONS_UNAVAILABLE = new Set([
+  "feature_disabled",
+  "missing_scope",
+  "no_permission",
+  "unknown_method",
+  "method_not_found",
+]);
 
 export interface SlackAttachmentMetadata {
   id: string;
@@ -77,45 +84,58 @@ export interface SlackUserProfile {
   real_name?: string;
 }
 
+interface SlackInstallationTarget {
+  organizationId: string;
+  teamId: string;
+  connectionId?: string;
+}
+
 export interface SlackBotClient {
-  sendMessage(input: {
-    organizationId: string;
-    teamId: string;
-    channelId: string;
-    threadTs: string;
-    content: string;
-  }): Promise<void>;
-  addReaction(input: {
-    organizationId: string;
-    teamId: string;
-    channelId: string;
-    messageTs: string;
-    name: string;
-  }): Promise<void>;
-  removeReaction(input: {
-    organizationId: string;
-    teamId: string;
-    channelId: string;
-    messageTs: string;
-    name: string;
-  }): Promise<void>;
-  readThreadMessages?(input: {
-    organizationId: string;
-    teamId: string;
-    channelId: string;
-    threadTs: string;
-    beforeTs: string;
-  }): Promise<SlackThreadReadResult>;
-  lookupUserProfile?(input: {
-    organizationId: string;
-    teamId: string;
-    userId: string;
-  }): Promise<SlackUserProfile | undefined>;
-  downloadAttachment?(input: {
-    organizationId: string;
-    teamId: string;
-    fileId: string;
-  }): Promise<Response>;
+  sendMessage(
+    input: SlackInstallationTarget & {
+      channelId: string;
+      threadTs: string;
+      content: string;
+    },
+  ): Promise<void>;
+  setThreadStatus?(
+    input: SlackInstallationTarget & {
+      channelId: string;
+      threadTs: string;
+      processing: boolean;
+    },
+  ): Promise<void>;
+  addReaction(
+    input: SlackInstallationTarget & {
+      channelId: string;
+      messageTs: string;
+      name: string;
+    },
+  ): Promise<void>;
+  removeReaction(
+    input: SlackInstallationTarget & {
+      channelId: string;
+      messageTs: string;
+      name: string;
+    },
+  ): Promise<void>;
+  readThreadMessages?(
+    input: SlackInstallationTarget & {
+      channelId: string;
+      threadTs: string;
+      beforeTs: string;
+    },
+  ): Promise<SlackThreadReadResult>;
+  lookupUserProfile?(
+    input: SlackInstallationTarget & {
+      userId: string;
+    },
+  ): Promise<SlackUserProfile | undefined>;
+  downloadAttachment?(
+    input: SlackInstallationTarget & {
+      fileId: string;
+    },
+  ): Promise<Response>;
 }
 
 /**
@@ -144,11 +164,22 @@ const SLACK_ERROR_KINDS = new Map<string, FailureKind>([
   ["no_permission", "permissionMissing"],
   ["not_allowed_token_type", "permissionMissing"],
   ["not_in_channel", "forbidden"],
+  ["not_authorized", "forbidden"],
+  ["feature_disabled", "forbidden"],
+  ["method_not_supported_for_channel_type", "forbidden"],
+  ["unknown_method", "forbidden"],
+  ["method_not_found", "forbidden"],
+  ["method_deprecated", "forbidden"],
+  ["deprecated_endpoint", "forbidden"],
   ["is_archived", "forbidden"],
   ["restricted_action", "forbidden"],
   ["channel_not_found", "notFound"],
   ["message_not_found", "notFound"],
   ["invalid_name", "validation"],
+  ["invalid_status", "validation"],
+  ["invalid_thread_ts", "validation"],
+  ["thread_ts_not_allowed", "validation"],
+  ["thread_ts_required", "validation"],
   ["too_many_reactions", "validation"],
 ]);
 
@@ -170,21 +201,33 @@ function throwForHttpStatus(response: Response): void {
 }
 
 export function createSlackBotClient(options: {
-  tokenForWorkspace(organizationId: string, teamId: string): Promise<string | undefined>;
+  tokenForWorkspace(
+    organizationId: string,
+    teamId: string,
+    connectionId?: string,
+  ): Promise<string | undefined>;
   fetch?: typeof fetch;
   requestTimeoutMs?: number;
 }): SlackBotClient {
   const request = options.fetch ?? fetch;
 
+  async function installationToken(input: SlackInstallationTarget): Promise<string> {
+    const token = await options.tokenForWorkspace(
+      input.organizationId,
+      input.teamId,
+      input.connectionId,
+    );
+    if (token === undefined) throw workspaceNotConnected();
+    return token;
+  }
+
   async function call(
-    organizationId: string,
-    teamId: string,
+    input: SlackInstallationTarget,
     method: string,
     body: Record<string, string | boolean>,
     settledErrors: readonly string[] = [],
   ): Promise<void> {
-    const token = await options.tokenForWorkspace(organizationId, teamId);
-    if (token === undefined) throw workspaceNotConnected();
+    const token = await installationToken(input);
     const response = await request(`https://slack.com/api/${method}`, {
       method: "POST",
       headers: {
@@ -202,13 +245,10 @@ export function createSlackBotClient(options: {
   }
 
   async function queryJson(
-    organizationId: string,
-    teamId: string,
+    token: string,
     method: string,
     query: Record<string, string>,
   ): Promise<unknown> {
-    const token = await options.tokenForWorkspace(organizationId, teamId);
-    if (token === undefined) throw workspaceNotConnected();
     const url = new URL(`https://slack.com/api/${method}`);
     for (const [name, value] of Object.entries(query)) url.searchParams.set(name, value);
     const response = await request(url, {
@@ -220,13 +260,14 @@ export function createSlackBotClient(options: {
     return response.json();
   }
 
-  async function readThreadMessages(input: {
-    organizationId: string;
-    teamId: string;
-    channelId: string;
-    threadTs: string;
-    beforeTs: string;
-  }): Promise<SlackThreadReadResult> {
+  async function readThreadMessages(
+    input: SlackInstallationTarget & {
+      channelId: string;
+      threadTs: string;
+      beforeTs: string;
+    },
+  ): Promise<SlackThreadReadResult> {
+    const token = await installationToken(input);
     let cursor: string | undefined;
     let root: SlackThreadMessage | undefined;
     let selectedReplies: SlackThreadMessage[] = [];
@@ -237,7 +278,7 @@ export function createSlackBotClient(options: {
       let result: z.infer<typeof SlackThreadRepliesSchema>;
       try {
         result = SlackThreadRepliesSchema.parse(
-          await queryJson(input.organizationId, input.teamId, "conversations.replies", {
+          await queryJson(token, "conversations.replies", {
             channel: input.channelId,
             ts: input.threadTs,
             latest: input.beforeTs,
@@ -289,15 +330,14 @@ export function createSlackBotClient(options: {
     };
   }
 
-  async function downloadAttachment(input: {
-    organizationId: string;
-    teamId: string;
-    fileId: string;
-  }): Promise<Response> {
-    const token = await options.tokenForWorkspace(input.organizationId, input.teamId);
-    if (token === undefined) throw workspaceNotConnected();
+  async function downloadAttachment(
+    input: SlackInstallationTarget & {
+      fileId: string;
+    },
+  ): Promise<Response> {
+    const token = await installationToken(input);
     const result = SlackFileInfoSchema.parse(
-      await queryJson(input.organizationId, input.teamId, "files.info", { file: input.fileId }),
+      await queryJson(token, "files.info", { file: input.fileId }),
     );
     if (!result.ok) throw new SlackApiError(result.error);
     if (result.file?.id !== input.fileId) {
@@ -317,13 +357,14 @@ export function createSlackBotClient(options: {
     });
   }
 
-  async function lookupUserProfile(input: {
-    organizationId: string;
-    teamId: string;
-    userId: string;
-  }): Promise<SlackUserProfile | undefined> {
+  async function lookupUserProfile(
+    input: SlackInstallationTarget & {
+      userId: string;
+    },
+  ): Promise<SlackUserProfile | undefined> {
+    const token = await installationToken(input);
     const result = SlackUserInfoSchema.parse(
-      await queryJson(input.organizationId, input.teamId, "users.info", { user: input.userId }),
+      await queryJson(token, "users.info", { user: input.userId }),
     );
     if (!result.ok) throw new SlackApiError(result.error);
     const user = result.user;
@@ -338,28 +379,48 @@ export function createSlackBotClient(options: {
 
   return {
     sendMessage: (input) =>
-      call(input.organizationId, input.teamId, "chat.postMessage", {
+      call(input, "chat.postMessage", {
         channel: input.channelId,
         thread_ts: input.threadTs,
         text: input.content,
         unfurl_links: false,
         unfurl_media: false,
       }),
+    async setThreadStatus(input) {
+      const thread = { channel_id: input.channelId, thread_ts: input.threadTs };
+      try {
+        await call(input, "agents.sessions.setStatus", {
+          ...thread,
+          status: input.processing ? "processing" : "active",
+        });
+        return;
+      } catch (error) {
+        // The compatibility method also supports app installations without Agent Sessions.
+        if (
+          !(error instanceof SlackApiError) ||
+          !SLACK_AGENT_SESSIONS_UNAVAILABLE.has(error.code)
+        ) {
+          throw error;
+        }
+      }
+      await call(input, "assistant.threads.setStatus", {
+        ...thread,
+        status: input.processing ? "is working…" : "",
+      });
+    },
     // A retried delivery finds the reaction already in place, or already gone. When the
     // message or its channel is gone there is nothing left to react to, and retrying
     // cannot succeed.
     addReaction: (input) =>
       call(
-        input.organizationId,
-        input.teamId,
+        input,
         "reactions.add",
         { channel: input.channelId, timestamp: input.messageTs, name: input.name },
         ["already_reacted", ...SLACK_REACTION_TARGET_GONE],
       ),
     removeReaction: (input) =>
       call(
-        input.organizationId,
-        input.teamId,
+        input,
         "reactions.remove",
         { channel: input.channelId, timestamp: input.messageTs, name: input.name },
         ["no_reaction", ...SLACK_REACTION_TARGET_GONE],

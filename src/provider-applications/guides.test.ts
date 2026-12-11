@@ -19,35 +19,46 @@ import {
 
 const ORIGIN = "https://hub.example.com";
 const LOCAL = "http://127.0.0.1:6791";
+const slackAgentFeaturesSchema = z.object({
+  agent_view: z.object({ agent_description: z.string().min(1) }),
+});
 const webhookManifestSchema = z.object({
+  features: slackAgentFeaturesSchema,
   oauth_config: z.object({
     redirect_urls: z.array(z.string()),
     scopes: z.object({ bot: z.array(z.string()) }),
   }),
-  settings: z.object({ event_subscriptions: z.object({ request_url: z.string() }) }),
+  settings: z.object({ event_subscriptions: z.object({ request_url: z.string().optional() }) }),
 });
 
 function stepText(step: GuideStep): string {
   return step.segments.map((segment) => segment.value).join("");
 }
 
-test("the Slack manifest asks for exactly the scopes Hub checks installations against", () => {
+test("Slack manifests declare an agent and request the Hub and Slack agent scopes", () => {
+  const scopes = [...SLACK_REQUIRED_BOT_SCOPES, "assistant:write"].sort();
   const manifest = webhookManifestSchema.parse(load(slackManifest(ORIGIN, "webhook")));
-  assert.deepEqual(manifest.oauth_config.scopes.bot, [...SLACK_REQUIRED_BOT_SCOPES]);
+  assert.deepEqual(manifest.oauth_config.scopes.bot, scopes);
   assert.deepEqual(manifest.oauth_config.redirect_urls, [
     `${ORIGIN}/api/integrations/slack/callback`,
   ]);
+  assert.equal(manifest.settings.event_subscriptions.request_url, undefined);
+  const eventsPath = "/api/integrations/slack/events?appId=A123";
+  const installedManifest = webhookManifestSchema.parse(
+    load(slackManifest(ORIGIN, "webhook", eventsPath)),
+  );
   assert.equal(
-    manifest.settings.event_subscriptions.request_url,
-    `${ORIGIN}/api/integrations/slack/events`,
+    installedManifest.settings.event_subscriptions.request_url,
+    `${ORIGIN}${eventsPath}`,
   );
   const socket = z
     .object({
+      features: slackAgentFeaturesSchema,
       oauth_config: z.object({ scopes: z.object({ bot: z.array(z.string()) }) }),
       settings: z.object({ socket_mode_enabled: z.literal(true) }),
     })
     .parse(load(slackManifest(LOCAL, "socket")));
-  assert.deepEqual(socket.oauth_config.scopes.bot, [...SLACK_REQUIRED_BOT_SCOPES]);
+  assert.deepEqual(socket.oauth_config.scopes.bot, scopes);
 });
 
 test("generated URLs are built from the resolved callback origin", () => {

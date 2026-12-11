@@ -393,6 +393,20 @@
       "when": 1796969555899,
       "tag": "0055_smart_ezekiel_stane",
       "breakpoints": true
+    },
+    {
+      "idx": 56,
+      "version": "7",
+      "when": 1797011385545,
+      "tag": "0056_slack_app_installations",
+      "breakpoints": true
+    },
+    {
+      "idx": 57,
+      "version": "7",
+      "when": 1797026287253,
+      "tag": "0057_slack_thread_statuses",
+      "breakpoints": true
     }
   ]
 }

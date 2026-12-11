@@ -35,6 +35,9 @@ export class TriggerDashboard {
       this.database.webhooks.list(tenant.organization.id),
       this.database.activity.lastRuns(tenant.organization.id),
     ]);
+    const slackAppIds = new Set(
+      connections.slack.map(({ providerApplicationId }) => providerApplicationId),
+    );
     return {
       organization: tenant.organization,
       canManage: capabilitiesFor(tenant.membership.role).manageResources,
@@ -59,11 +62,14 @@ export class TriggerDashboard {
         )
         .map(({ id, slug, presence }) => ({ id, slug, presence })),
       connections: [
-        ...connections.slack.map(({ id, slug, teamName }) => ({
+        ...connections.slack.map(({ id, slug, teamName, appName, providerApplicationId }) => ({
           id,
           slug,
           provider: "slack" as const,
-          label: teamName,
+          label:
+            slackAppIds.size > 1 && (appName ?? providerApplicationId)
+              ? `${appName ?? providerApplicationId} · ${teamName}`
+              : teamName,
         })),
         ...connections.discord.map(({ id, slug, guildName }) => ({
           id,

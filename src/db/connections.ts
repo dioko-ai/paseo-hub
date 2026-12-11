@@ -83,6 +83,7 @@ export class ConnectionRepository {
   async findAttemptConfiguration(stateVerifier: string): Promise<
     | {
         configurationVersion: number;
+        providerApplicationId: string | null;
         callbackOrigin: string;
         configurationSnapshot: unknown;
         expectedConfigurationVersion: number | null;
@@ -93,6 +94,7 @@ export class ConnectionRepository {
     const [attempt] = await this.database
       .select({
         configurationVersion: schema.organizationConnectionAttempts.configurationVersion,
+        providerApplicationId: schema.organizationConnectionAttempts.providerApplicationId,
         callbackOrigin: schema.organizationConnectionAttempts.callbackOrigin,
         configurationSnapshot: schema.organizationConnectionAttempts.configurationSnapshot,
         expectedConfigurationVersion:
@@ -104,6 +106,7 @@ export class ConnectionRepository {
         and(
           eq(schema.organizationConnectionAttempts.stateVerifier, stateVerifier),
           isNull(schema.organizationConnectionAttempts.consumedAt),
+          sql`${schema.organizationConnectionAttempts.expiresAt} > clock_timestamp()`,
         ),
       )
       .limit(1);
@@ -116,7 +119,11 @@ export class ConnectionRepository {
       await lockAccountSession(transaction, input.access);
       const attempt = await lockAttempt(transaction, input);
       await lockStoredAuthority(transaction, attempt);
-      await lockProviderApplication(this.locks, runtimeTransaction, attempt.provider);
+      if (attempt.provider === "slack" && attempt.providerApplicationId !== null) {
+        await lockSlackApplication(this.locks, runtimeTransaction, attempt.providerApplicationId);
+      } else {
+        await lockProviderApplication(this.locks, runtimeTransaction, attempt.provider);
+      }
       await requireConsumableAttempt(transaction, attempt);
       await consumeLockedAttempt(transaction, attempt.id);
     });
@@ -252,7 +259,7 @@ export class ConnectionRepository {
       await lockAccountSession(transaction, input.access);
       const attempt = await lockAttempt(transaction, input);
       await lockStoredAuthority(transaction, attempt);
-      await lockProviderApplication(this.locks, runtimeTransaction, "slack");
+      await lockSlackApplication(this.locks, runtimeTransaction, input.providerApplicationId);
       if (providerConfiguration === undefined) {
         await requireCurrentAttempt(transaction, attempt, input.providerApplicationId);
       } else {
@@ -263,86 +270,42 @@ export class ConnectionRepository {
           providerConfiguration,
         );
       }
-      await lockExternal(this.locks, runtimeTransaction, "slack", input.teamId);
-      const [existing] = await transaction
-        .select({
-          id: schema.slackConnections.id,
-          organizationId: schema.slackConnections.organizationId,
-        })
-        .from(schema.slackConnections)
-        .where(eq(schema.slackConnections.teamId, input.teamId))
-        .for("update");
-      if (existing !== undefined && existing.organizationId !== attempt.organizationId) {
-        throw new ConnectionConflictError();
-      }
-      if (existing === undefined) {
-        await transaction.insert(schema.slackConnections).values({
-          organizationId: attempt.organizationId,
-          teamId: input.teamId,
-          providerApplicationId: input.providerApplicationId,
-          teamName: input.teamName,
-          slug: await uniqueConnectionSlug(
-            transaction,
-            attempt.organizationId,
-            "slack",
-            input.teamName,
-          ),
-          botUserId: input.botUserId,
-          botAccessToken: input.botAccessToken,
-          scopes: input.scopes,
-          connectedByUserId: attempt.userId,
-        });
-      } else {
-        await transaction
-          .update(schema.slackConnections)
-          .set({
-            teamName: input.teamName,
-            providerApplicationId: input.providerApplicationId,
-            botUserId: input.botUserId,
-            botAccessToken: input.botAccessToken,
-            scopes: input.scopes,
-            connectedByUserId: attempt.userId,
-            updatedAt: sql`clock_timestamp()`,
-          })
-          .where(eq(schema.slackConnections.id, existing.id));
-      }
+      await bindSlackInstallation(this.locks, runtimeTransaction, {
+        ...input,
+        organizationId: attempt.organizationId,
+        connectedByUserId: attempt.userId,
+      });
       if (providerConfiguration !== undefined) {
-        const [stored] = await transaction
-          .select({ version: schema.runtimeProviderConfiguration.version })
-          .from(schema.runtimeProviderConfiguration)
-          .where(eq(schema.runtimeProviderConfiguration.provider, "slack"))
-          .for("update");
-        if (stored?.version !== providerConfiguration.expectedVersion) {
-          const error = new Error("provider configuration changed");
-          error.name = "ProviderConfigurationConflictError";
-          throw error;
-        }
-        if (stored === undefined) {
-          await transaction.insert(schema.runtimeProviderConfiguration).values({
-            provider: "slack",
+        await transaction
+          .insert(schema.runtimeSlackAppConfiguration)
+          .values({
+            appId: input.providerApplicationId,
             configuration: providerConfiguration.configuration,
             verifiedExternalIdentity: providerConfiguration.identity,
-            version: 1,
+            version: attempt.configurationVersion,
             verifiedAt: sql`clock_timestamp()`,
             updatedAt: sql`clock_timestamp()`,
             updatedByUserId: providerConfiguration.updatedByUserId,
-          });
-        } else {
-          await transaction
-            .update(schema.runtimeProviderConfiguration)
-            .set({
+            ...(providerConfiguration.displayName === undefined
+              ? {}
+              : { displayName: providerConfiguration.displayName }),
+          })
+          .onConflictDoUpdate({
+            target: schema.runtimeSlackAppConfiguration.appId,
+            set: {
               configuration: providerConfiguration.configuration,
               verifiedExternalIdentity: providerConfiguration.identity,
-              version: sql`${schema.runtimeProviderConfiguration.version} + 1`,
+              version: attempt.configurationVersion,
               verifiedAt: sql`clock_timestamp()`,
               updatedAt: sql`clock_timestamp()`,
               updatedByUserId: providerConfiguration.updatedByUserId,
-            })
-            .where(eq(schema.runtimeProviderConfiguration.provider, "slack"));
-        }
-        await writeProviderActivation(
+              ...(providerConfiguration.displayName === undefined
+                ? {}
+                : { displayName: providerConfiguration.displayName }),
+            },
+          });
+        await writeSlackActivation(
           transaction,
-          "slack",
           input.providerApplicationId,
           attempt.configurationVersion,
         );
@@ -709,18 +672,34 @@ export class ConnectionRepository {
     return row === undefined ? undefined : discordConnection(row);
   }
 
-  async findSlack(teamId: string): Promise<SlackConnectionRecord | undefined> {
-    const [row] = await this.database
+  async findSlack(teamId: string, appId?: string): Promise<SlackConnectionRecord | undefined> {
+    const rows = await this.database
       .select()
       .from(schema.slackConnections)
-      .where(eq(schema.slackConnections.teamId, teamId))
-      .limit(1);
-    return row === undefined ? undefined : slackConnection(row);
+      .where(
+        and(
+          eq(schema.slackConnections.teamId, teamId),
+          appId === undefined
+            ? undefined
+            : eq(schema.slackConnections.providerApplicationId, appId),
+        ),
+      )
+      .limit(2);
+    return rows.length === 1 ? slackConnection(rows[0]!) : undefined;
   }
 
   async findSlackForOrganization(
     organizationId: string,
     teamId: string,
+    appId?: string,
+  ): Promise<SlackConnectionRecord | undefined> {
+    const connection = await this.findSlack(teamId, appId);
+    return connection?.organizationId === organizationId ? connection : undefined;
+  }
+
+  async findSlackById(
+    organizationId: string,
+    connectionId: string,
   ): Promise<SlackConnectionRecord | undefined> {
     const [row] = await this.database
       .select()
@@ -728,7 +707,7 @@ export class ConnectionRepository {
       .where(
         and(
           eq(schema.slackConnections.organizationId, organizationId),
-          eq(schema.slackConnections.teamId, teamId),
+          eq(schema.slackConnections.id, connectionId),
         ),
       )
       .limit(1);
@@ -909,6 +888,87 @@ async function lockProviderApplication(
   await locks.withTxLock(transaction, JSON.stringify(["provider-application", provider]));
 }
 
+/** Uses the same application lock as Socket Mode configuration writes. */
+export async function lockSlackApplication(
+  locks: Locks,
+  transaction: TransactionHandle,
+  appId: string,
+): Promise<void> {
+  await locks.withTxLock(transaction, JSON.stringify(["provider-application", "slack", appId]));
+}
+
+/** Socket Mode and OAuth share the workspace ownership check and preserve installation identity. */
+export async function bindSlackInstallation(
+  locks: Locks,
+  runtimeTransaction: TransactionHandle,
+  input: Omit<BindSlackConnectionInput, keyof ReadConnectionAttemptInput> & {
+    organizationId: string;
+    connectedByUserId: string;
+    preferredSlug?: string;
+  },
+): Promise<void> {
+  await lockExternal(locks, runtimeTransaction, "slack", input.teamId);
+  const transaction = runtimeTransaction.drizzle();
+  const installations = await transaction
+    .select({
+      id: schema.slackConnections.id,
+      organizationId: schema.slackConnections.organizationId,
+      appId: schema.slackConnections.providerApplicationId,
+    })
+    .from(schema.slackConnections)
+    .where(eq(schema.slackConnections.teamId, input.teamId))
+    .for("update");
+  if (installations.some(({ organizationId }) => organizationId !== input.organizationId)) {
+    throw new ConnectionConflictError();
+  }
+  const credentials = {
+    teamName: input.teamName,
+    botUserId: input.botUserId,
+    botAccessToken: input.botAccessToken,
+    scopes: input.scopes,
+    connectedByUserId: input.connectedByUserId,
+  };
+  const existing = installations.find(({ appId }) => appId === input.providerApplicationId);
+  if (existing === undefined) {
+    await locks.withTxLock(
+      runtimeTransaction,
+      JSON.stringify(["slack-connection-slug", input.organizationId]),
+    );
+    await transaction.insert(schema.slackConnections).values({
+      organizationId: input.organizationId,
+      teamId: input.teamId,
+      providerApplicationId: input.providerApplicationId,
+      slug: await uniqueConnectionSlug(
+        transaction,
+        input.organizationId,
+        "slack",
+        input.teamName,
+        input.preferredSlug,
+      ),
+      ...credentials,
+    });
+    return;
+  }
+  await transaction
+    .update(schema.slackConnections)
+    .set({ ...credentials, updatedAt: sql`clock_timestamp()` })
+    .where(eq(schema.slackConnections.id, existing.id));
+}
+
+async function writeSlackActivation(
+  transaction: HubTransaction,
+  appId: string,
+  configurationVersion: number,
+): Promise<void> {
+  await transaction
+    .insert(schema.runtimeSlackAppActivations)
+    .values({ appId, configurationVersion })
+    .onConflictDoUpdate({
+      target: schema.runtimeSlackAppActivations.appId,
+      set: { configurationVersion, activatedAt: sql`clock_timestamp()` },
+    });
+}
+
 async function requireCurrentAttempt(
   transaction: HubTransaction,
   attempt: AttemptRow,
@@ -920,6 +980,17 @@ async function requireCurrentAttempt(
     (bindingApplicationId !== undefined && applicationId !== bindingApplicationId)
   ) {
     throw providerApplicationChanged();
+  }
+  if (attempt.provider === "slack") {
+    const [activation] = await transaction
+      .select({
+        version: schema.runtimeSlackAppActivations.configurationVersion,
+      })
+      .from(schema.runtimeSlackAppActivations)
+      .where(eq(schema.runtimeSlackAppActivations.appId, applicationId))
+      .for("update");
+    if (activation?.version !== attempt.configurationVersion) throw providerApplicationChanged();
+    return;
   }
   const [activation] = await transaction
     .select({
@@ -947,6 +1018,21 @@ async function requireConsumableAttempt(
   }
   if (attempt.provider !== "slack" && attempt.provider !== "linear") {
     throw providerApplicationChanged();
+  }
+  if (attempt.provider === "slack") {
+    const appId = attempt.providerApplicationId;
+    if (appId === null) throw providerApplicationChanged();
+    const [stored] = await transaction
+      .select({
+        version: schema.runtimeSlackAppConfiguration.version,
+      })
+      .from(schema.runtimeSlackAppConfiguration)
+      .where(eq(schema.runtimeSlackAppConfiguration.appId, appId))
+      .for("update");
+    if (stored?.version !== (attempt.expectedConfigurationVersion ?? undefined)) {
+      throw providerApplicationChanged();
+    }
+    return;
   }
   const provider = attempt.provider;
   const [stored] = await transaction
@@ -994,11 +1080,7 @@ async function requireSlackActivationCandidate(
   ) {
     throw providerApplicationChanged();
   }
-  const connections = await transaction
-    .select({ applicationId: schema.slackConnections.providerApplicationId })
-    .from(schema.slackConnections)
-    .for("update");
-  if (connections.some((connection) => connection.applicationId !== bindingApplicationId)) {
+  if (attempt.expectedConfigurationVersion !== (providerConfiguration.expectedVersion ?? null)) {
     throw providerApplicationChanged();
   }
 }
@@ -1131,6 +1213,7 @@ function slackConnection(row: typeof schema.slackConnections.$inferSelect): Slac
     botAccessToken: row.botAccessToken,
     scopes: row.scopes,
     providerApplicationId: row.providerApplicationId,
+    legacy: row.legacy,
   };
 }
 function linearConnection(
@@ -1156,8 +1239,9 @@ async function uniqueConnectionSlug(
   organizationId: string,
   provider: ConnectionProvider,
   identity: string,
+  preferredSlug?: string,
 ): Promise<string> {
-  const base = `${slugify(identity, "connection")}-${provider}`;
+  const base = preferredSlug ?? `${slugify(identity, "connection")}-${provider}`;
   const rows = await transaction.execute<{ slug: string }>(sql`
     select slug from (
       select slug from github_connections where organization_id = ${organizationId}

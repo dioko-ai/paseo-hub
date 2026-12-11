@@ -412,6 +412,7 @@ export interface ConnectionAttemptRecord {
 
 export interface ConnectionAttemptConfigurationSnapshot {
   configurationVersion: number;
+  providerApplicationId?: string | null;
   callbackOrigin: string;
   configurationSnapshot: unknown;
   expectedConfigurationVersion: number | null;
@@ -449,6 +450,8 @@ export interface SlackConnectionRecord {
   botAccessToken: string;
   scopes: string[];
   providerApplicationId: string | null;
+  legacy?: boolean;
+  appName?: string;
 }
 
 export interface LinearConnectionRecord {
@@ -534,6 +537,7 @@ export interface CompleteSlackProviderApplicationInput extends BindSlackConnecti
   providerConfiguration: {
     configuration: unknown;
     identity: { id: string };
+    displayName?: string;
     expectedVersion: number | undefined;
     updatedByUserId: string;
   };
@@ -742,6 +746,23 @@ interface TriggerRunEvidence {
   triggerContext: unknown;
   outputContext: unknown;
   createdAt: Date;
+}
+
+export interface SlackThreadStatusKey {
+  connectionId: string;
+  channelId: string;
+  threadTs: string;
+}
+
+export interface SlackThreadRunTarget extends SlackThreadStatusKey {
+  organizationId: string;
+  teamId: string;
+  includeLegacyTargets: boolean;
+}
+
+export interface SlackThreadStatusTask extends SlackThreadStatusKey {
+  processingAttempted: boolean;
+  revision: number;
 }
 
 export interface AcceptedTriggerRunRecord extends TriggerRunEvidence {
@@ -1268,6 +1289,24 @@ export interface Database {
     input: CreateRejectedTriggerRunInput,
   ): Promise<{ run: RejectedTriggerRunRecord; created: boolean }>;
   findTriggerRunById(id: string): Promise<TriggerRunRecord | undefined>;
+  hasActiveSlackThreadRun(target: SlackThreadRunTarget): Promise<boolean>;
+  scheduleSlackThreadStatus(
+    target: SlackThreadStatusKey,
+    now: Date,
+    create: boolean,
+  ): Promise<void>;
+  listDueSlackThreadStatuses(
+    appId: string,
+    now: Date,
+    limit: number,
+  ): Promise<SlackThreadRunTarget[]>;
+  findDueSlackThreadStatus(
+    target: SlackThreadStatusKey,
+    now: Date,
+  ): Promise<SlackThreadStatusTask | undefined>;
+  markSlackThreadProcessingAttempt(target: SlackThreadStatusKey): Promise<void>;
+  settleSlackThreadStatus(task: SlackThreadStatusTask, next: Date | null): Promise<void>;
+  deferSlackThreadStatus(target: SlackThreadStatusKey, until: Date): Promise<void>;
   findTriggerRunsByProviderEventReceiptId(
     providerEventReceiptId: string,
   ): Promise<TriggerRunRecord[]>;
@@ -1695,11 +1734,16 @@ export interface Database {
   ): Promise<DisconnectConnectionResult>;
   findGitHubConnection(installationId: number): Promise<GitHubConnectionRecord | undefined>;
   findDiscordConnection(guildId: string): Promise<DiscordConnectionRecord | undefined>;
-  findSlackConnection(teamId: string): Promise<SlackConnectionRecord | undefined>;
+  findSlackConnection(teamId: string, appId?: string): Promise<SlackConnectionRecord | undefined>;
   findLinearConnection(linearOrganizationId: string): Promise<LinearConnectionRecord | undefined>;
   findSlackConnectionForOrganization(
     organizationId: string,
     teamId: string,
+    appId?: string,
+  ): Promise<SlackConnectionRecord | undefined>;
+  findSlackConnectionById(
+    organizationId: string,
+    connectionId: string,
   ): Promise<SlackConnectionRecord | undefined>;
   findLinearConnectionForOrganization(
     organizationId: string,

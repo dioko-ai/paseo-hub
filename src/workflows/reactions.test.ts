@@ -22,6 +22,7 @@ import type { GitHubReactionClient } from "../triggers/github/provider.js";
 import { createGitHubTriggerProvider } from "../triggers/github/provider.js";
 import type { SlackBotClient } from "../triggers/slack/client.js";
 import { createSlackTriggerProvider } from "../triggers/slack/provider.js";
+import { createSlackThreadStatus } from "../triggers/slack/thread-status.js";
 import type { TriggerProvider } from "../triggers/index.js";
 import { createDurableWorkflowHandler } from "./engine.js";
 
@@ -37,17 +38,11 @@ describe("workflow-owned provider reactions", () => {
     assert.equal(result.run.status, "succeeded");
   });
 
-  it("uses one reaction sequence for a two-step Slack workflow", async () => {
+  it("shows one processing status for a two-step Slack workflow", async () => {
     const result = await runTwoStepWorkflow(createSlackReactionFixture());
 
-    assert.deepEqual(result.visible(), ["white_check_mark"]);
-    assert.deepEqual(result.calls(), [
-      "add:eyes",
-      "remove:eyes",
-      "add:hourglass_flowing_sand",
-      "remove:hourglass_flowing_sand",
-      "add:white_check_mark",
-    ]);
+    assert.deepEqual(result.visible(), []);
+    assert.deepEqual(result.calls(), ["processing", "active"]);
     assert.equal(result.run.status, "succeeded");
   });
 
@@ -103,18 +98,14 @@ describe("workflow-owned provider reactions", () => {
   );
 
   it.each(["step_failure", "timeout", "prelaunch_failure"] as const)(
-    "converges Slack %s without a stale workflow reaction",
+    "converges Slack %s without a stale processing status",
     async (outcome) => {
-      const result = await runTwoStepWorkflow(createSlackReactionFixture(), { outcome });
+      const fixture = createSlackReactionFixture();
+      const result = await runTwoStepWorkflow(fixture, { outcome });
 
-      assert.deepEqual(result.visible(), ["x"]);
-      assert.deepEqual(result.calls(), [
-        "add:eyes",
-        "remove:eyes",
-        "add:hourglass_flowing_sand",
-        "remove:hourglass_flowing_sand",
-        "add:x",
-      ]);
+      assert.deepEqual(result.visible(), []);
+      assert.deepEqual(result.calls(), ["processing", "active"]);
+      assert.match(fixture.messages()[0] ?? "", /failed|timed out/i);
     },
   );
 
@@ -132,26 +123,27 @@ describe("workflow-owned provider reactions", () => {
     },
   );
 
-  it("orders a slow accepted eyes reaction before terminal completion on a skipped Slack workflow", async () => {
-    let releaseEyes: (() => void) | undefined;
-    const eyesStarted = new Promise<void>((resolve) => {
-      releaseEyes = resolve;
+  it("orders a slow accepted processing status before terminal completion on a skipped Slack workflow", async () => {
+    let releaseStatus: (() => void) | undefined;
+    const statusStarted = new Promise<void>((resolve) => {
+      releaseStatus = resolve;
     });
-    let allowEyesToFinish!: () => void;
-    const eyesGate = new Promise<void>((resolve) => {
-      allowEyesToFinish = resolve;
+    let allowStatusToFinish!: () => void;
+    const statusGate = new Promise<void>((resolve) => {
+      allowStatusToFinish = resolve;
     });
 
     const client = new RecordingSlackClient({
-      onAddReaction: async (name) => {
-        if (name !== "eyes") return;
-        releaseEyes?.();
-        await eyesGate;
+      onSetStatus: async (processing) => {
+        if (!processing) return;
+        releaseStatus?.();
+        await statusGate;
       },
     });
     const organizationId = `org-reactions-${randomUUID()}`;
     const now = new Date();
-    const database = createMemoryDatabase({ organizationIds: [organizationId], now: () => now });
+    const database = slackStatusDatabase(organizationId, () => now);
+    const statusWorker = createSlackThreadStatus({ database, appId: "A1", client, now: () => now });
     const { project, revision, store } = await createActiveProjectConfiguration(
       database,
       {
@@ -188,6 +180,8 @@ describe("workflow-owned provider reactions", () => {
     const provider = createSlackTriggerProvider({
       configurationStoreForProject: () => store,
       botUserIdForWorkspace: async () => "UBOT",
+      scheduleThreadStatus: (target, create) =>
+        statusWorker.schedule({ ...target, connectionId: SLACK_CONNECTION_ID }, create),
       client,
     });
     const lifecycle = createDaemonDispatchLifecycle({
@@ -213,7 +207,7 @@ describe("workflow-owned provider reactions", () => {
 
     const receiptId = randomUUID();
     try {
-      const enqueuePromise = engine.enqueue({
+      await engine.enqueue({
         organizationId,
         projectId: project.id,
         configurationRevisionId: revision.id,
@@ -221,7 +215,7 @@ describe("workflow-owned provider reactions", () => {
         connectionId: null,
         resourceId: "T1",
         source: "slack.mention",
-        deliveryId: "slack-slow-eyes",
+        deliveryId: "slack-slow-status",
         receivedAt: now,
         payload: {
           type: "mention",
@@ -240,55 +234,62 @@ describe("workflow-owned provider reactions", () => {
         },
       });
 
-      await eyesStarted;
+      const pendingStatus = statusWorker.processAvailable();
+      await statusStarted;
       const workerPromise = engine.processAvailable();
       await waitFor(async () => {
         const [run] = await database.findTriggerRunsByProviderEventReceiptId(receiptId);
         return run?.status === "succeeded" ? run : undefined;
       });
-      // Give any unserialized terminal notification a chance to run before releasing eyes.
-      await new Promise<void>((resolve) => setImmediate(resolve));
-      allowEyesToFinish();
+      await waitFor(async () => {
+        const [run] = await database.findTriggerRunsByProviderEventReceiptId(receiptId);
+        return run?.outcome === "accepted" && run.terminalNotificationDeliveredAt !== null
+          ? run
+          : undefined;
+      });
+      allowStatusToFinish();
 
-      await enqueuePromise;
+      await pendingStatus;
       await workerPromise;
       await engine.processAvailable();
       await engine.stop();
       await lifecycle.stop();
+      await statusWorker.processAvailable();
 
       const [run] = await database.findTriggerRunsByProviderEventReceiptId(receiptId);
       assert.ok(run?.outcome === "accepted");
       assert.equal(run.status, "succeeded");
       assert.equal(run.reactionState, null);
-      assert.deepEqual(visibleSlackReactions(client), ["white_check_mark"]);
-      assert.deepEqual(client.reactions, ["add:eyes", "remove:eyes", "add:white_check_mark"]);
+      assert.deepEqual(visibleSlackStatus(client), []);
+      assert.deepEqual(client.statuses, ["processing", "active"]);
     } finally {
-      allowEyesToFinish();
+      allowStatusToFinish();
       await engine.stop();
       await lifecycle.stop();
     }
   });
 
-  it("dispatches steps and unrelated runs while a Slack accepted eyes reaction is still pending", async () => {
-    let releaseEyesStarted: (() => void) | undefined;
-    const eyesStarted = new Promise<void>((resolve) => {
-      releaseEyesStarted = resolve;
+  it("dispatches steps and unrelated runs while a Slack accepted processing status is still pending", async () => {
+    let releaseStatusStarted: (() => void) | undefined;
+    const statusStarted = new Promise<void>((resolve) => {
+      releaseStatusStarted = resolve;
     });
-    let allowEyesToFinish!: () => void;
-    const eyesGate = new Promise<void>((resolve) => {
-      allowEyesToFinish = resolve;
+    let allowStatusToFinish!: () => void;
+    const statusGate = new Promise<void>((resolve) => {
+      allowStatusToFinish = resolve;
     });
 
     const client = new RecordingSlackClient({
-      onAddReaction: async (name) => {
-        if (name !== "eyes") return;
-        releaseEyesStarted?.();
-        await eyesGate;
+      onSetStatus: async (processing) => {
+        if (!processing) return;
+        releaseStatusStarted?.();
+        await statusGate;
       },
     });
     const organizationId = `org-reactions-${randomUUID()}`;
     const now = new Date();
-    const database = createMemoryDatabase({ organizationIds: [organizationId], now: () => now });
+    const database = slackStatusDatabase(organizationId, () => now);
+    const statusWorker = createSlackThreadStatus({ database, appId: "A1", client, now: () => now });
     const tokenVerifier = `verifier-${randomUUID()}`;
     await database.issueEnrollmentToken({
       id: randomUUID(),
@@ -357,6 +358,8 @@ describe("workflow-owned provider reactions", () => {
     const provider = createSlackTriggerProvider({
       configurationStoreForProject: () => store,
       botUserIdForWorkspace: async () => "UBOT",
+      scheduleThreadStatus: (target, create) =>
+        statusWorker.schedule({ ...target, connectionId: SLACK_CONNECTION_ID }, create),
       client,
     });
     const connection: DaemonConnection = {
@@ -399,7 +402,7 @@ describe("workflow-owned provider reactions", () => {
 
     const slackReceiptId = randomUUID();
     try {
-      const enqueuePromise = engine.enqueue({
+      await engine.enqueue({
         organizationId,
         projectId: project.id,
         configurationRevisionId: revision.id,
@@ -407,7 +410,7 @@ describe("workflow-owned provider reactions", () => {
         connectionId: null,
         resourceId: "T1",
         source: "slack.mention",
-        deliveryId: "slack-slow-eyes-nonblocking",
+        deliveryId: "slack-slow-status-nonblocking",
         receivedAt: now,
         payload: {
           type: "mention",
@@ -425,7 +428,8 @@ describe("workflow-owned provider reactions", () => {
           attachments: [],
         },
       });
-      await eyesStarted;
+      const pendingStatus = statusWorker.processAvailable();
+      await statusStarted;
 
       const { run: manualRun } = await database.createAcceptedTriggerRun({
         organizationId,
@@ -442,7 +446,7 @@ describe("workflow-owned provider reactions", () => {
         createdAt: now,
       });
 
-      // processAvailable must finish dispatching both runs even though Slack's eyes call is held.
+      // processAvailable must finish dispatching both runs even though Slack's processing call is held.
       const processed = await Promise.race([
         engine.processAvailable().then(() => "done" as const),
         new Promise<"timed_out">((resolve) => setTimeout(() => resolve("timed_out"), 500)),
@@ -458,25 +462,20 @@ describe("workflow-owned provider reactions", () => {
       await engine.processAvailable();
       await waitForTerminalRun(database, manualRun.id);
 
-      allowEyesToFinish();
-      await enqueuePromise;
+      allowStatusToFinish();
+      await pendingStatus;
       await completeStep(database, lifecycle, slackRun.id, "first");
       await engine.processAvailable();
       await waitForTerminalRun(database, slackRun.id);
       await engine.processAvailable();
       await engine.stop();
       await lifecycle.stop();
+      await statusWorker.processAvailable();
 
-      assert.deepEqual(visibleSlackReactions(client), ["white_check_mark"]);
-      assert.deepEqual(client.reactions, [
-        "add:eyes",
-        "remove:eyes",
-        "add:hourglass_flowing_sand",
-        "remove:hourglass_flowing_sand",
-        "add:white_check_mark",
-      ]);
+      assert.deepEqual(visibleSlackStatus(client), []);
+      assert.deepEqual(client.statuses, ["processing", "active"]);
     } finally {
-      allowEyesToFinish();
+      allowStatusToFinish();
       await engine.stop();
       await lifecycle.stop();
     }
@@ -518,22 +517,52 @@ function createDiscordReactionFixture() {
   };
 }
 
+const SLACK_CONNECTION_ID = "slack-installation-for-workflow-reactions";
+
+function slackStatusDatabase(organizationId: string, now = () => new Date()) {
+  return createMemoryDatabase({
+    now,
+    organizationIds: [organizationId],
+    slackConnections: [
+      {
+        id: SLACK_CONNECTION_ID,
+        organizationId,
+        slug: "slack",
+        teamId: "T1",
+        teamName: "Slack",
+        botUserId: "UBOT",
+        botAccessToken: "fixture",
+        scopes: [],
+        providerApplicationId: "A1",
+        legacy: true,
+      },
+    ],
+  });
+}
+
 function createSlackReactionFixture() {
   const client = new RecordingSlackClient();
+  const organizationId = "org-reactions";
+  const database = slackStatusDatabase(organizationId);
+  const statusWorker = createSlackThreadStatus({ database, appId: "A1", client });
   const provider = createSlackTriggerProvider({
-    configurationStoreForProject: () =>
-      new ProjectConfigurationStore(createMemoryDatabase(), "unused"),
+    configurationStoreForProject: () => new ProjectConfigurationStore(database, "unused"),
     botUserIdForWorkspace: async () => "bot-1",
+    scheduleThreadStatus: (target, create) =>
+      statusWorker.schedule({ ...target, connectionId: SLACK_CONNECTION_ID }, create),
     client,
   });
   return {
     provider,
+    organizationId,
+    database,
+    drainStatus: statusWorker.processAvailable,
     triggerContext: {
       provider: "slack",
       target: {
         provider: "slack",
         organizationId: "org-reactions",
-        teamId: "team-1",
+        teamId: "T1",
         channelId: "channel-1",
         threadTs: "1700000000.000001",
         messageTs: "1700000000.000001",
@@ -543,13 +572,14 @@ function createSlackReactionFixture() {
     outputContext: {
       provider: "slack",
       organizationId: "org-reactions",
-      teamId: "team-1",
+      teamId: "T1",
       channelId: "channel-1",
       threadTs: "1700000000.000001",
       messageTs: "1700000000.000001",
     },
-    visible: () => visibleSlackReactions(client),
-    calls: () => client.reactions,
+    visible: () => visibleSlackStatus(client),
+    calls: () => client.statuses,
+    messages: () => client.messages,
   };
 }
 
@@ -595,14 +625,18 @@ async function runTwoStepWorkflow<
     provider: TriggerProvider<Name, TriggerContext, OutputContext, MaterializedContext>;
     triggerContext: unknown;
     outputContext: unknown;
+    organizationId?: string;
+    database?: Database;
+    drainStatus?: () => Promise<void>;
     visible: () => readonly string[];
     calls: () => Calls;
   },
   options: WorkflowScenarioOptions = {},
 ) {
   let now = new Date();
-  const organizationId = `org-reactions-${randomUUID()}`;
-  const database = createMemoryDatabase({ organizationIds: [organizationId], now: () => now });
+  const organizationId = input.organizationId ?? `org-reactions-${randomUUID()}`;
+  const database =
+    input.database ?? createMemoryDatabase({ organizationIds: [organizationId], now: () => now });
   const tokenVerifier = `verifier-${randomUUID()}`;
   await database.issueEnrollmentToken({
     id: randomUUID(),
@@ -727,6 +761,7 @@ async function runTwoStepWorkflow<
   try {
     const acceptedState = await lifecycle.notifyWorkflowRunAccepted(run);
     await database.setWorkflowRunReactionState(run.id, acceptedState);
+    await input.drainStatus?.();
     await engine.processAvailable();
     if (options.skipAllSteps === true) {
       await waitForTerminalRun(database, run.id);
@@ -757,6 +792,7 @@ async function runTwoStepWorkflow<
     await new Promise<void>((resolve) => setImmediate(resolve));
     await engine.stop();
     await lifecycle.stop();
+    await input.drainStatus?.();
     const terminalRun = await database.findTriggerRunById(run.id);
     if (terminalRun?.outcome !== "accepted") throw new Error("accepted workflow run not found");
     return {
@@ -823,14 +859,8 @@ function visibleDiscordReactions(client: RecordingDiscordBot): readonly string[]
   return [...visible];
 }
 
-function visibleSlackReactions(client: RecordingSlackClient): readonly string[] {
-  const visible = new Set<string>();
-  for (const reaction of client.reactions) {
-    const [operation, name] = reaction.split(":");
-    if (operation === "add") visible.add(name!);
-    if (operation === "remove") visible.delete(name!);
-  }
-  return [...visible];
+function visibleSlackStatus(client: RecordingSlackClient): readonly string[] {
+  return client.statuses.at(-1) === "processing" ? ["processing"] : [];
 }
 
 function visibleGitHubReactions(client: RecordingGitHubReactions): readonly string[] {
@@ -874,19 +904,26 @@ class RecordingDiscordBot implements DiscordBotClient {
 }
 
 class RecordingSlackClient implements SlackBotClient {
-  readonly reactions: string[] = [];
+  readonly statuses: Array<"processing" | "active"> = [];
+  readonly messages: string[] = [];
 
-  constructor(private readonly hooks?: { onAddReaction?: (name: string) => Promise<void> }) {}
+  constructor(private readonly hooks?: { onSetStatus?: (processing: boolean) => Promise<void> }) {}
 
-  async sendMessage(): Promise<void> {}
-
-  async addReaction(input: { name: string }): Promise<void> {
-    await this.hooks?.onAddReaction?.(input.name);
-    this.reactions.push(`add:${input.name}`);
+  async sendMessage(input: { content: string }): Promise<void> {
+    this.messages.push(input.content);
   }
 
-  async removeReaction(input: { name: string }): Promise<void> {
-    this.reactions.push(`remove:${input.name}`);
+  async setThreadStatus(input: { processing: boolean }): Promise<void> {
+    await this.hooks?.onSetStatus?.(input.processing);
+    this.statuses.push(input.processing ? "processing" : "active");
+  }
+
+  async addReaction(): Promise<void> {
+    assert.fail("new Slack runs must not add reactions");
+  }
+
+  async removeReaction(): Promise<void> {
+    assert.fail("new Slack runs must not remove reactions");
   }
 }
 

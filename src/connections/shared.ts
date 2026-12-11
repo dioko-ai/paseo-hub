@@ -89,12 +89,14 @@ export function connectionResult(
   result: ConnectionResult,
   provider: ConnectionProvider,
   reference?: string,
+  appId?: string,
 ): Response {
   return Response.redirect(
     connectionReturnUrl(publicBaseUrl, returnRoute, {
       provider,
       result,
       ...(reference === undefined ? {} : { reference }),
+      ...(appId === undefined ? {} : { appId }),
     }),
     303,
   );

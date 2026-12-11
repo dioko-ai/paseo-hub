@@ -38,7 +38,6 @@ import {
 import { notifyAgentExecutionCompleted } from "../triggers/lifecycle.js";
 import { runWithFailureTracking } from "../failures/index.js";
 import { createSlackBotClient } from "../triggers/slack/client.js";
-import { createSlackTriggerProvider } from "../triggers/slack/provider.js";
 import { createLogger } from "../logger.js";
 import { assertOneFailure, FailureLogStream } from "../test-utils/failure-logs.js";
 
@@ -639,15 +638,15 @@ run:
     );
     try {
       await delivery.drain();
-      assert.equal(delivery.checkmarkCalls(), 1);
+      assert.equal(delivery.statusClearCalls(), 1);
 
       await delivery.advance(119_999);
-      assert.equal(delivery.checkmarkCalls(), 1);
+      assert.equal(delivery.statusClearCalls(), 1);
       await delivery.advance(1);
-      assert.equal(delivery.checkmarkCalls(), 2);
+      assert.equal(delivery.statusClearCalls(), 2);
 
       for (let hour = 0; hour < 24; hour += 1) await delivery.advance(3_600_000);
-      assert.equal(delivery.checkmarkCalls(), 8);
+      assert.equal(delivery.statusClearCalls(), 8);
 
       const run = await delivery.run();
       assert.equal(run.terminalNotificationDeliveredAt, null);
@@ -668,7 +667,7 @@ run:
         await delivery.drain();
         for (let hour = 0; hour < 24; hour += 1) await delivery.advance(3_600_000);
 
-        assert.equal(delivery.checkmarkCalls(), 1);
+        assert.equal(delivery.statusClearCalls(), 1);
         const run = await delivery.run();
         assert.equal(run.terminalNotificationDeliveredAt, null);
         assert.notEqual(run.terminalNotificationAbandonedAt, null);
@@ -703,14 +702,14 @@ run:
     );
     try {
       await delivery.drain();
-      assert.equal(delivery.checkmarkCalls(), 1);
+      assert.equal(delivery.statusClearCalls(), 1);
 
       await delivery.advance(5_000);
-      assert.equal(delivery.checkmarkCalls(), 1);
+      assert.equal(delivery.statusClearCalls(), 1);
 
       failing = false;
       await delivery.advance(60_000);
-      assert.equal(delivery.checkmarkCalls(), 2);
+      assert.equal(delivery.statusClearCalls(), 2);
 
       const run = await delivery.run();
       assert.notEqual(run.terminalNotificationDeliveredAt, null);
@@ -718,7 +717,7 @@ run:
       assert.equal(delivery.abandonmentLogs().length, 0);
 
       for (let hour = 0; hour < 4; hour += 1) await delivery.advance(3_600_000);
-      assert.equal(delivery.checkmarkCalls(), 2);
+      assert.equal(delivery.statusClearCalls(), 2);
     } finally {
       await delivery.stop();
     }
@@ -2461,8 +2460,8 @@ function readUnknownArray(value: unknown): readonly unknown[] | undefined {
 }
 
 /**
- * One accepted run whose terminal notification goes through the real Slack provider and Web API
- * client. `respond` answers every `reactions.add` call; `reactions.remove` always succeeds.
+ * Exercise generic workflow terminal-notification retries with real typed errors from the
+ * Slack Web API client. Slack thread status itself uses its own durable status reconciler.
  */
 async function slackTerminalDelivery(
   respond: () => Response,
@@ -2475,21 +2474,23 @@ async function slackTerminalDelivery(
   const logger = createLogger(logs);
   const client = createSlackBotClient({
     tokenForWorkspace: async () => (options.connected === false ? undefined : "xoxb-test"),
-    fetch: async (input) => {
+    fetch: async (input, init) => {
       const method = new URL(input instanceof Request ? input.url : input).pathname.slice(
         "/api/".length,
       );
       slackMethods.push(method);
-      return method === "reactions.add" ? respond() : Response.json({ ok: true });
+      assert.ok(typeof init?.body === "string");
+      const body: unknown = JSON.parse(init.body);
+      if (method === "agents.sessions.setStatus") {
+        assert.deepEqual(body, { channel_id: "C1", thread_ts: "1.000001", status: "active" });
+      } else {
+        assert.equal(method, "assistant.threads.setStatus");
+        assert.deepEqual(body, { channel_id: "C1", thread_ts: "1.000001", status: "" });
+      }
+      return respond();
     },
   });
-  const provider = createSlackTriggerProvider({
-    configurationStoreForProject: () => {
-      throw new Error("not used for terminal delivery");
-    },
-    botUserIdForWorkspace: async () => "U-BOT",
-    client,
-  });
+
   const target = {
     provider: "slack" as const,
     organizationId: "org-1",
@@ -2509,14 +2510,7 @@ async function slackTerminalDelivery(
       dispatchLaunchMachineIntent: async () => {
         throw new Error("all steps skipped");
       },
-      onWorkflowRunTerminal: (run) =>
-        notifyAgentExecutionCompleted({
-          provider,
-          triggerContext: { provider: "slack", target },
-          outputContext: target,
-          result: { status: "succeeded" },
-          reactionState: run.outcome === "accepted" ? run.reactionState : null,
-        }),
+      onWorkflowRunTerminal: async () => client.setThreadStatus?.({ ...target, processing: false }),
     });
   let { handler, engine } = start();
   await handler(fixture.trigger("run"));
@@ -2538,7 +2532,8 @@ async function slackTerminalDelivery(
       now = new Date(now.getTime() + ms);
       await drain();
     },
-    checkmarkCalls: () => slackMethods.filter((method) => method === "reactions.add").length,
+    statusClearCalls: () =>
+      slackMethods.filter((method) => method === "agents.sessions.setStatus").length,
     abandonmentLogs: () =>
       logs
         .records()

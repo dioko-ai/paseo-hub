@@ -1,5 +1,5 @@
 import { z } from "zod";
-import type { Database } from "../db/types.js";
+import type { Database, SlackThreadStatusKey } from "../db/types.js";
 import { slackPost, slackPostFollowing, slackRead, slackThreadTs } from "./contracts.js";
 import {
   IntegrationToolError,
@@ -22,6 +22,7 @@ export function createSlackIntegrationTools(
   database: Database,
   appId: string,
   request: typeof fetch = fetch,
+  afterThreadReply?: (target: SlackThreadStatusKey) => Promise<void>,
 ): IntegrationToolHandler {
   return async ({ name, organizationId, executionId, grant, args }) => {
     const connection = await ownedConnection(
@@ -47,7 +48,17 @@ export function createSlackIntegrationTools(
     if (name === "slack_post") {
       const input = slackPostFollowing.parse(args);
       requireChannel(grant, input.channel);
-      if (!input.follow_thread) return postSlack(api, input);
+      if (!input.follow_thread) {
+        const posted = await postSlack(api, input);
+        if (input.thread_ts !== undefined) {
+          await afterThreadReply?.({
+            connectionId: connection.id,
+            channelId: posted.channel,
+            threadTs: input.thread_ts,
+          });
+        }
+        return posted;
+      }
       const execution = await database.findAgentExecutionById(executionId);
       const intent = execution?.launchIntent;
       const key = intent?.continuation?.key;

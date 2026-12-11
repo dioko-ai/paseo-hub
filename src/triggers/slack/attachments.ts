@@ -13,6 +13,7 @@ export function createSlackAttachmentResolver(client: SlackBotClient): Attachmen
     return client.downloadAttachment({
       organizationId: input.organizationId,
       teamId: locator.teamId,
+      connectionId: input.connectionId,
       fileId: locator.fileId,
     });
   };

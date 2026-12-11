@@ -33,6 +33,9 @@ import type {
   AgentExecutionOutputAttempt,
   AgentExecutionRecord,
   SlackPostedThread,
+  SlackThreadRunTarget,
+  SlackThreadStatusKey,
+  SlackThreadStatusTask,
   AttachmentProvider,
   AttachmentRecord,
   ConfigurationSyncAttemptRecord,
@@ -62,6 +65,7 @@ import type {
   BindGitHubConnectionInput,
   BindLinearConnectionInput,
   BindSlackConnectionInput,
+  SlackConnectionRecord,
   CompleteLinearProviderApplicationInput,
   CompleteSlackProviderApplicationInput,
   ConnectionStartAuthority,
@@ -585,6 +589,117 @@ class PgDatabase implements Database {
       id,
     ]);
     return rows.rows[0] === undefined ? undefined : toTriggerRunRecord(rows.rows[0]);
+  }
+
+  async hasActiveSlackThreadRun(target: SlackThreadRunTarget) {
+    const result = await query<{ active: boolean }>(
+      this.pool,
+      `select exists (
+         select 1 from (
+           select trigger_context, output_context from trigger_runs
+           where organization_id = $1 and status = 'running'
+           union all
+           select trigger_context, output_context from agent_executions
+           where organization_id = $1 and status in ('spawning', 'running')
+             and workflow_step_run_id is null
+         ) active_runs
+         cross join lateral (
+           select coalesce(
+             output_context->>'connectionId',
+             trigger_context->'target'->>'connectionId',
+             trigger_context->'event'->'slack'->>'connection_id'
+           ) as connection_id
+         ) installation
+         where trigger_context->>'provider' = 'slack'
+           and coalesce(output_context->>'teamId', trigger_context->'target'->>'teamId') = $2
+           and coalesce(output_context->>'channelId', trigger_context->'target'->>'channelId') = $3
+           and coalesce(output_context->>'threadTs', trigger_context->'target'->>'threadTs') = $4
+           and (installation.connection_id = $5 or ($6 and installation.connection_id is null))
+       ) as active`,
+      [
+        target.organizationId,
+        target.teamId,
+        target.channelId,
+        target.threadTs,
+        target.connectionId,
+        target.includeLegacyTargets,
+      ],
+    );
+    return result.rows[0]?.active === true;
+  }
+
+  async scheduleSlackThreadStatus(target: SlackThreadStatusKey, now: Date, create: boolean) {
+    await query(
+      this.pool,
+      create
+        ? `insert into slack_thread_statuses (connection_id, channel_id, thread_ts, scheduled_at)
+           select id, $2, $3, $4 from slack_connections where id = $1
+           on conflict (connection_id, channel_id, thread_ts) do update
+           set scheduled_at = least(slack_thread_statuses.scheduled_at, excluded.scheduled_at),
+               revision = slack_thread_statuses.revision + 1`
+        : `update slack_thread_statuses
+           set scheduled_at = least(scheduled_at, $4), revision = revision + 1
+           where connection_id = $1 and channel_id = $2 and thread_ts = $3`,
+      [...slackThreadStatusKeyParameters(target), now],
+    );
+  }
+
+  async listDueSlackThreadStatuses(appId: string, now: Date, limit: number) {
+    const result = await query<SlackThreadRunTarget & QueryRow>(
+      this.pool,
+      `select s.connection_id as "connectionId", s.channel_id as "channelId", s.thread_ts as "threadTs",
+              c.organization_id as "organizationId", c.team_id as "teamId", c.legacy as "includeLegacyTargets"
+       from slack_thread_statuses s join slack_connections c on c.id = s.connection_id
+       where c.provider_application_id = $1 and s.scheduled_at <= $2
+         and (s.retry_after is null or s.retry_after <= $2)
+       order by s.scheduled_at, s.connection_id, s.channel_id, s.thread_ts limit $3`,
+      [appId, now, limit],
+    );
+    return result.rows;
+  }
+
+  async findDueSlackThreadStatus(target: SlackThreadStatusKey, now: Date) {
+    const result = await query<SlackThreadStatusTask & QueryRow>(
+      this.pool,
+      `select connection_id as "connectionId", channel_id as "channelId", thread_ts as "threadTs",
+              revision, processing_attempted as "processingAttempted"
+       from slack_thread_statuses where connection_id = $1 and channel_id = $2 and thread_ts = $3
+         and scheduled_at <= $4 and (retry_after is null or retry_after <= $4)`,
+      [...slackThreadStatusKeyParameters(target), now],
+    );
+    return result.rows[0];
+  }
+
+  async markSlackThreadProcessingAttempt(target: SlackThreadStatusKey) {
+    await query(
+      this.pool,
+      `update slack_thread_statuses set processing_attempted = true
+       where connection_id = $1 and channel_id = $2 and thread_ts = $3`,
+      slackThreadStatusKeyParameters(target),
+    );
+  }
+
+  async settleSlackThreadStatus(task: SlackThreadStatusTask, next: Date | null) {
+    const parameters = [...slackThreadStatusKeyParameters(task), task.revision];
+    const match = "connection_id = $1 and channel_id = $2 and thread_ts = $3 and revision = $4";
+    if (next === null) {
+      await query(this.pool, `delete from slack_thread_statuses where ${match}`, parameters);
+    } else {
+      await query(
+        this.pool,
+        `update slack_thread_statuses set scheduled_at = $5, retry_after = null where ${match}`,
+        [...parameters, next],
+      );
+    }
+  }
+
+  async deferSlackThreadStatus(target: SlackThreadStatusKey, until: Date) {
+    await query(
+      this.pool,
+      `update slack_thread_statuses set retry_after = $4
+       where connection_id = $1 and channel_id = $2 and thread_ts = $3`,
+      [...slackThreadStatusKeyParameters(target), until],
+    );
   }
 
   async findTriggerRunsByProviderEventReceiptId(providerEventReceiptId: string) {
@@ -4046,16 +4161,22 @@ class PgDatabase implements Database {
         slug: string;
         team_id: string;
         team_name: string;
+        legacy: boolean;
+        app_name: string | null;
         bot_user_id: string;
         bot_access_token: string;
         scopes: unknown;
         provider_application_id: string | null;
       }>(
         this.pool,
-        `select id, organization_id, slug, team_id, team_name, bot_user_id, bot_access_token, scopes,
-                provider_application_id
-         from slack_connections where organization_id = $1
-         order by team_name, id`,
+        `select connection.id, connection.organization_id, connection.slug, connection.team_id,
+                connection.team_name, connection.bot_user_id, connection.bot_access_token, connection.scopes,
+                connection.provider_application_id, connection.legacy,
+                coalesce(application.display_name, application.verified_external_identity ->> 'name') as app_name
+         from slack_connections connection
+         left join runtime_slack_app_configuration application on application.app_id = connection.provider_application_id
+         where connection.organization_id = $1
+         order by connection.team_name, connection.id`,
         [organizationId],
       ),
       query<{
@@ -4100,17 +4221,22 @@ class PgDatabase implements Database {
         guildName: row.guild_name,
         providerApplicationId: row.provider_application_id,
       })),
-      slack: slack.rows.map((row) => ({
-        id: row.id,
-        organizationId: row.organization_id,
-        slug: row.slug,
-        teamId: row.team_id,
-        teamName: row.team_name,
-        botUserId: row.bot_user_id,
-        botAccessToken: row.bot_access_token,
-        scopes: stringArray(row.scopes),
-        providerApplicationId: row.provider_application_id,
-      })),
+      slack: slack.rows.map((row): SlackConnectionRecord => {
+        const connection: SlackConnectionRecord = {
+          id: row.id,
+          organizationId: row.organization_id,
+          slug: row.slug,
+          teamId: row.team_id,
+          teamName: row.team_name,
+          botUserId: row.bot_user_id,
+          botAccessToken: row.bot_access_token,
+          scopes: stringArray(row.scopes),
+          providerApplicationId: row.provider_application_id,
+          legacy: row.legacy,
+        };
+        if (row.app_name !== null) connection.appName = row.app_name;
+        return connection;
+      }),
       linear: linear.rows.map((row) => ({
         id: row.id,
         organizationId: row.organization_id,
@@ -4311,16 +4437,20 @@ class PgDatabase implements Database {
     return this.connections.findDiscord(guildId);
   }
 
-  findSlackConnection(teamId: string) {
-    return this.connections.findSlack(teamId);
+  findSlackConnection(teamId: string, appId?: string) {
+    return this.connections.findSlack(teamId, appId);
   }
 
   findLinearConnection(linearOrganizationId: string) {
     return this.connections.findLinear(linearOrganizationId);
   }
 
-  findSlackConnectionForOrganization(organizationId: string, teamId: string) {
-    return this.connections.findSlackForOrganization(organizationId, teamId);
+  findSlackConnectionForOrganization(organizationId: string, teamId: string, appId?: string) {
+    return this.connections.findSlackForOrganization(organizationId, teamId, appId);
+  }
+
+  findSlackConnectionById(organizationId: string, connectionId: string) {
+    return this.connections.findSlackById(organizationId, connectionId);
   }
 
   findLinearConnectionForOrganization(organizationId: string, linearOrganizationId: string) {
@@ -4446,6 +4576,10 @@ async function lockValidProjectRevision(
   if (revision === undefined) throw new Error("configuration revision not found");
   if (revision.validation_errors !== null) throw new Error("invalid configuration revision");
   return revision;
+}
+
+function slackThreadStatusKeyParameters(target: SlackThreadStatusKey) {
+  return [target.connectionId, target.channelId, target.threadTs];
 }
 
 async function query<T extends QueryRow = QueryRow>(

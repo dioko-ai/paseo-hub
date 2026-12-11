@@ -14,6 +14,8 @@ import { providerApplicationSaveFailure, providerHost, providerName } from "./sa
 
 const providerSchema = z.enum(["github", "slack", "discord", "linear"]);
 const surfaceSchema = z.enum(["appSetup", "apps"]).optional();
+const slackAppIdSchema = z.string().trim().min(1).max(80);
+const slackAppNameSchema = z.string().trim().min(1).max(80).optional();
 const expectedVersionSchema = z.number().int().positive().optional();
 const configurationSchema = z.discriminatedUnion("provider", [
   z.object({
@@ -35,6 +37,7 @@ const configurationSchema = z.discriminatedUnion("provider", [
     clientId: z.string().trim().min(1),
     clientSecret: z.string().min(1),
     signingSecret: z.string().min(1),
+    name: slackAppNameSchema,
     expectedVersion: expectedVersionSchema,
     surface: surfaceSchema,
   }),
@@ -58,11 +61,14 @@ const configurationSchema = z.discriminatedUnion("provider", [
 const connectionSchema = z.object({
   provider: providerSchema,
   organizationId: z.string().min(1),
+  appId: slackAppIdSchema.optional(),
   surface: surfaceSchema,
 });
 const slackSocketSchema = z.object({
   appToken: z.string().trim().startsWith("xapp-").min(6),
   botToken: z.string().trim().startsWith("xoxb-").min(6),
+  appId: slackAppIdSchema.optional(),
+  name: slackAppNameSchema,
   expectedVersion: expectedVersionSchema,
 });
 
@@ -119,6 +125,7 @@ export const beginProviderConnection = createServerFn({ method: "POST" })
           data.provider,
           data.organizationId,
           data.surface,
+          data.appId,
         ),
       );
     } catch (error) {
@@ -156,6 +163,8 @@ export const configureSlackSocketApplication = createServerFn({ method: "POST" }
         await capability.configureSlackSocket(getRequest(), {
           appToken: data.appToken,
           botToken: data.botToken,
+          ...(data.appId === undefined ? {} : { appId: data.appId }),
+          ...(data.name === undefined ? {} : { name: data.name }),
           ...(data.expectedVersion === undefined ? {} : { expectedVersion: data.expectedVersion }),
         }),
       );
@@ -164,12 +173,13 @@ export const configureSlackSocketApplication = createServerFn({ method: "POST" }
     }
   });
 
-export const retrySlackSocketDelivery = createServerFn({ method: "POST" }).handler(
-  async (): Promise<Result<void>> => {
+export const retrySlackSocketDelivery = createServerFn({ method: "POST" })
+  .validator(z.object({ appId: slackAppIdSchema.optional() }).optional())
+  .handler(async ({ data }): Promise<Result<void>> => {
     try {
       const capability = (await getApplication()).providerApplications;
       if (capability === null) throw new Error("unavailable");
-      await capability.retrySlackSocket(getRequest());
+      await capability.retrySlackSocket(getRequest(), data?.appId);
       return respondOk(undefined);
     } catch (error) {
       return respondWithFailure(
@@ -180,8 +190,7 @@ export const retrySlackSocketDelivery = createServerFn({ method: "POST" }).handl
         },
       );
     }
-  },
-);
+  });
 
 function normalizedConfiguration(
   data: z.infer<typeof configurationSchema>,
@@ -208,6 +217,7 @@ function normalizedConfiguration(
       clientId: data.clientId,
       clientSecret: data.clientSecret,
       signingSecret: data.signingSecret,
+      ...(data.name === undefined ? {} : { name: data.name }),
       ...version,
     };
   }

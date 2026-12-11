@@ -1241,21 +1241,17 @@ function useDaemonProviderCatalog(
   };
 }
 
-/**
- * A new trigger starts from what the organization already has: its Slack workspace, and its
- * daemon when there is only one to mean. With several, the reader chooses; a guess would also
- * choose whose compute the agent runs on. The working directory is the reader's to pick.
- */
+/** Preselect a Slack connection or daemon only when there is a single eligible option. */
 function defaultForm(snapshot: TriggerSnapshot): TriggerFormValue {
-  const slack = snapshot.connections.find(({ provider }) => provider === "slack");
-  const event = slack === undefined ? "manual.run" : "slack.mention";
+  const slack = snapshot.connections.filter(({ provider }) => provider === "slack");
+  const event = slack.length === 0 ? "manual.run" : "slack.mention";
   const connected = snapshot.daemons.filter(({ presence }) => presence === "connected");
   const candidates = connected.length > 0 ? connected : snapshot.daemons;
   return {
     name: "new-trigger",
     enabled: true,
     event,
-    connection: slack?.slug ?? "",
+    connection: slack.length === 1 ? (slack[0]?.slug ?? "") : "",
     audience: defaultAudience(event),
     allowedUsers: "",
     qualifiers: {},

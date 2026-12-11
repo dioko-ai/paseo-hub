@@ -342,6 +342,15 @@ export const SLACK_WEBHOOK_GUIDE: ProviderGuide = {
             { kind: "text", value: " and copy the four values." },
           ],
         },
+        {
+          segments: [
+            {
+              kind: "text",
+              value:
+                "After authorizing in Slack, return here to copy this app’s Request URL and set it in Slack’s Event Subscriptions",
+            },
+          ],
+        },
       ],
       fields: [
         {
@@ -693,22 +702,29 @@ export function guideUrl(origin: string, path: string): string {
   return path === "" ? origin : `${origin}${path}`;
 }
 
-/**
- * The manifest Slack reads. Scopes come from the same constant the running Slack integration
- * checks installations against, so a manifest the operator pastes can never ask for less than
- * Hub needs.
- */
-export function slackManifest(origin: string, transport: "socket" | "webhook" = "socket"): string {
-  const scopes = SLACK_REQUIRED_BOT_SCOPES.map((scope) => `      - ${scope}`).join("\n");
+/** Use the Hub installation scopes plus the permission Slack assigns to declared agents. */
+export function slackManifest(
+  origin: string,
+  transport: "socket" | "webhook" = "socket",
+  eventsPath: string | null = null,
+): string {
+  const scopes = [...SLACK_REQUIRED_BOT_SCOPES, "assistant:write"]
+    .sort()
+    .map((scope) => `      - ${scope}`)
+    .join("\n");
   const webhook =
     transport === "webhook"
       ? `  redirect_urls:\n    - ${origin}/api/integrations/slack/callback\n`
       : "";
   const requestUrl =
-    transport === "webhook" ? `    request_url: ${origin}/api/integrations/slack/events\n` : "";
+    transport === "webhook" && eventsPath !== null
+      ? `    request_url: ${origin}${eventsPath}\n`
+      : "";
   return `display_information:
   name: Paseo
 features:
+  agent_view:
+    agent_description: Runs coding work from Slack mentions.
   bot_user:
     display_name: Paseo
     always_online: false

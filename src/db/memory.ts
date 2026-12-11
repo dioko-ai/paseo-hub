@@ -1,3 +1,4 @@
+import { slackReceiptEvidence } from "./trigger-acceptance.js";
 import { randomUUID } from "node:crypto";
 import type { AgentExecutionStatus, MachineStatus } from "./schema.js";
 import { parseCompiledHubConfig, type JsonValue } from "../config/compiler.js";
@@ -6,6 +7,9 @@ import { linearConnectionRequiresReauthorization } from "../providers/linear/cli
 import type {
   AgentExecutionRecord,
   SlackPostedThread,
+  SlackThreadRunTarget,
+  SlackThreadStatusKey,
+  SlackThreadStatusTask,
   AgentExecutionOutputAttempt,
   AgentExecutionHubAcknowledgementInput,
   AgentExecutionHubAcknowledgements,
@@ -271,13 +275,17 @@ class MemoryDatabase implements Database {
   private readonly githubConnections = new Map<number, GitHubConnectionRecord>();
   private readonly discordConnections = new Map<string, DiscordConnectionRecord>();
   private readonly slackConnections = new Map<string, SlackConnectionRecord>();
+  private readonly slackThreadStatuses = new Map<
+    string,
+    SlackThreadStatusTask & { scheduledAt: Date; retryAfter: Date | null }
+  >();
   private readonly linearConnections = new Map<string, LinearConnectionRecord>();
   private readonly organizationIds: Set<string>;
 
   constructor(private readonly options: MemoryDatabaseOptions = {}) {
     this.organizationIds = new Set(options.organizationIds);
     for (const connection of options.slackConnections ?? []) {
-      this.slackConnections.set(connection.teamId, connection);
+      this.slackConnections.set(connection.id, connection);
     }
   }
 
@@ -417,6 +425,96 @@ class MemoryDatabase implements Database {
 
   async findTriggerRunById(id: string) {
     return this.triggerRuns.get(id);
+  }
+
+  async hasActiveSlackThreadRun(target: SlackThreadRunTarget) {
+    for (const run of this.triggerRuns.values()) {
+      if (run.status === "running" && matchesSlackThread(run, target)) return true;
+    }
+    for (const execution of this.agentExecutions.values()) {
+      if (
+        execution.workflowStepRunId == null &&
+        (execution.status === "spawning" || execution.status === "running") &&
+        matchesSlackThread(execution, target)
+      )
+        return true;
+    }
+    return false;
+  }
+
+  async scheduleSlackThreadStatus(target: SlackThreadStatusKey, now: Date, create: boolean) {
+    if (!this.slackConnections.has(target.connectionId)) return;
+    const key = slackThreadStatusKey(target);
+    const existing = this.slackThreadStatuses.get(key);
+    if (existing === undefined) {
+      if (create) {
+        this.slackThreadStatuses.set(key, {
+          ...target,
+          revision: 0,
+          processingAttempted: false,
+          scheduledAt: now,
+          retryAfter: null,
+        });
+      }
+      return;
+    }
+    existing.scheduledAt = now < existing.scheduledAt ? now : existing.scheduledAt;
+    existing.revision += 1;
+  }
+
+  async listDueSlackThreadStatuses(appId: string, now: Date, limit: number) {
+    const results: SlackThreadRunTarget[] = [];
+    const sorted = [...this.slackThreadStatuses.values()].sort(
+      (left, right) => left.scheduledAt.getTime() - right.scheduledAt.getTime(),
+    );
+    for (const entry of sorted) {
+      if (results.length >= limit) break;
+      if (entry.scheduledAt > now) break;
+      if (entry.retryAfter !== null && entry.retryAfter > now) continue;
+      const connection = this.slackConnections.get(entry.connectionId);
+      if (connection?.providerApplicationId !== appId) continue;
+      results.push({
+        connectionId: entry.connectionId,
+        organizationId: connection.organizationId,
+        teamId: connection.teamId,
+        channelId: entry.channelId,
+        threadTs: entry.threadTs,
+        includeLegacyTargets: connection.legacy === true,
+      });
+    }
+    return results;
+  }
+
+  async findDueSlackThreadStatus(target: SlackThreadStatusKey, now: Date) {
+    const entry = this.slackThreadStatuses.get(slackThreadStatusKey(target));
+    if (
+      entry === undefined ||
+      entry.scheduledAt > now ||
+      (entry.retryAfter !== null && entry.retryAfter > now)
+    )
+      return undefined;
+    return { ...entry };
+  }
+
+  async markSlackThreadProcessingAttempt(target: SlackThreadStatusKey) {
+    const entry = this.slackThreadStatuses.get(slackThreadStatusKey(target));
+    if (entry !== undefined) entry.processingAttempted = true;
+  }
+
+  async settleSlackThreadStatus(task: SlackThreadStatusTask, next: Date | null) {
+    const key = slackThreadStatusKey(task);
+    const entry = this.slackThreadStatuses.get(key);
+    if (entry?.revision !== task.revision) return;
+    if (next === null) this.slackThreadStatuses.delete(key);
+    else {
+      entry.scheduledAt = next;
+      entry.retryAfter = null;
+    }
+  }
+
+  async deferSlackThreadStatus(target: SlackThreadStatusKey, until: Date) {
+    const entry = this.slackThreadStatuses.get(slackThreadStatusKey(target));
+    if (entry !== undefined) entry.retryAfter = until;
   }
 
   async findTriggerRunsByProviderEventReceiptId(providerEventReceiptId: string) {
@@ -1179,10 +1277,13 @@ class MemoryDatabase implements Database {
   }
 
   async acceptSlackEvent(input: AcceptSlackEventInput): Promise<ProviderEventAcceptance> {
-    const binding = await this.findSlackConnection(input.teamId);
+    const binding = await this.findSlackConnection(
+      input.teamId,
+      input.providerApplicationId ?? undefined,
+    );
     const reason = slackDropReason(input, binding);
     return this.acceptMemoryEvent(
-      input,
+      binding === undefined ? input : slackReceiptEvidence(input, binding),
       binding?.organizationId,
       binding?.id,
       input.teamId,
@@ -3374,19 +3475,33 @@ class MemoryDatabase implements Database {
     return Promise.resolve(this.discordConnections.get(_guildId));
   }
 
-  findSlackConnection(_teamId: string): Promise<SlackConnectionRecord | undefined> {
-    return Promise.resolve(this.slackConnections.get(_teamId));
+  findSlackConnection(teamId: string, appId?: string): Promise<SlackConnectionRecord | undefined> {
+    const connections = [...this.slackConnections.values()].filter(
+      (connection) =>
+        connection.teamId === teamId &&
+        (appId === undefined || connection.providerApplicationId === appId),
+    );
+    return Promise.resolve(connections.length === 1 ? connections[0] : undefined);
   }
 
   findLinearConnection(_linearOrganizationId: string): Promise<LinearConnectionRecord | undefined> {
     return Promise.resolve(this.linearConnections.get(_linearOrganizationId));
   }
 
-  findSlackConnectionForOrganization(
+  async findSlackConnectionForOrganization(
     organizationId: string,
     teamId: string,
+    appId?: string,
   ): Promise<SlackConnectionRecord | undefined> {
-    const connection = this.slackConnections.get(teamId);
+    const connection = await this.findSlackConnection(teamId, appId);
+    return connection?.organizationId === organizationId ? connection : undefined;
+  }
+
+  findSlackConnectionById(
+    organizationId: string,
+    connectionId: string,
+  ): Promise<SlackConnectionRecord | undefined> {
+    const connection = this.slackConnections.get(connectionId);
     return Promise.resolve(connection?.organizationId === organizationId ? connection : undefined);
   }
 
@@ -3432,7 +3547,17 @@ class MemoryDatabase implements Database {
     const receiptId = this.findReceiptId(organizationId, input.deliveryId, input.signatureHash);
     if (receiptId !== undefined) {
       const receipt = this.providerEventReceipts.get(receiptId);
-      if (receipt === undefined) throw new Error("provider receipt unavailable");
+      if (
+        receipt === undefined ||
+        ("teamId" in input &&
+          (receipt.provider !== "slack" ||
+            receipt.connectionId !== connectionId ||
+            (receipt.providerApplicationId !== null &&
+              input.providerApplicationId != null &&
+              receipt.providerApplicationId !== input.providerApplicationId)))
+      ) {
+        throw new Error("provider receipt unavailable");
+      }
       if (receipt.droppedReason !== null) {
         return { status: "dropped", receiptId, reason: receipt.droppedReason };
       }
@@ -3731,4 +3856,37 @@ function attachmentSourceKey(
   sourceId: string,
 ): string {
   return `${providerEventReceiptId}:${provider}:${sourceId}`;
+}
+
+function slackThreadStatusKey(target: SlackThreadStatusKey) {
+  return JSON.stringify([target.connectionId, target.channelId, target.threadTs]);
+}
+
+function matchesSlackThread(
+  run: { organizationId: string; triggerContext: unknown; outputContext: unknown },
+  target: SlackThreadRunTarget,
+): boolean {
+  if (
+    run.organizationId !== target.organizationId ||
+    slackContextField(run.triggerContext, "provider") !== "slack"
+  )
+    return false;
+
+  const legacyTarget = slackContextField(run.triggerContext, "target");
+  const context = (key: string) =>
+    slackContextField(run.outputContext, key) ?? slackContextField(legacyTarget, key);
+  const event = slackContextField(run.triggerContext, "event");
+  const connectionId =
+    context("connectionId") ??
+    slackContextField(slackContextField(event, "slack"), "connection_id");
+  return (
+    context("teamId") === target.teamId &&
+    context("channelId") === target.channelId &&
+    context("threadTs") === target.threadTs &&
+    (connectionId === target.connectionId || (target.includeLegacyTargets && connectionId == null))
+  );
+}
+
+function slackContextField(value: unknown, field: string): unknown {
+  return typeof value === "object" && value !== null ? Reflect.get(value, field) : undefined;
 }

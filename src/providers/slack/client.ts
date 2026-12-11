@@ -6,7 +6,6 @@ export const SLACK_REQUIRED_BOT_SCOPES = [
   "chat:write",
   "files:read",
   "groups:history",
-  "reactions:write",
   "users:read",
 ] as const;
 
