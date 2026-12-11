@@ -158,6 +158,15 @@ In the trigger editor, choose an app and workspace under **Connection**. Slack-t
 use the bot that received the event. For scheduled and manual triggers, choose the bot under
 **Integration tools** when granting Slack access.
 
+Slack shows a native **Working…** indicator in the thread while a triggered agent processes a request.
+The setup manifests enable Slack's Agent messaging experience. For an existing app, open **Agents**
+in the Slack app settings and enable the Agent messaging experience. If Slack prompts you to
+reinstall the app, reauthorize the workspace connection in Hub. For Socket Mode, use
+**Replace credentials** if Slack gives you a new bot token. The bot must be a member of the channel.
+
+Slack apps without Agent messaging use Slack's compatibility indicator, which can expire after two
+minutes. [Slack Agent sessions](https://docs.slack.dev/ai/agent-sessions/)
+
 ### Scoped Slack and Discord tools
 
 Open **Integration tools** in the trigger editor, select an integration, enter channel IDs, and

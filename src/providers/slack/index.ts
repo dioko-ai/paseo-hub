@@ -34,6 +34,29 @@ import {
   SlackBotVerificationError,
 } from "./client.js";
 
+// Advisory locks hold a connection while the status update also queries for its bot token.
+// Limit the number of lock holders and waiters so status traffic leaves pool capacity.
+const MAX_SLACK_STATUS_LOCKS = 3;
+const slackStatusLocks = new Set<Promise<void>>();
+
+async function withSlackStatusCapacity<T>(update: () => Promise<T>): Promise<T> {
+  while (slackStatusLocks.size >= MAX_SLACK_STATUS_LOCKS) {
+    await Promise.race(slackStatusLocks);
+  }
+
+  const result = update();
+  const settled = result.then(
+    () => undefined,
+    () => undefined,
+  );
+  slackStatusLocks.add(settled);
+  try {
+    return await result;
+  } finally {
+    slackStatusLocks.delete(settled);
+  }
+}
+
 export type SlackRegistrationConfiguration =
   | {
       transport: "socket";
@@ -178,6 +201,38 @@ export function createSlackRegistration(
       ({ configurationStoreForProject, attachments }) =>
         createSlackTriggerProvider({
           configurationStoreForProject,
+          withThreadStatus: async (target, processing, update) => {
+            const binding = await findSlackBindingForOrganization(
+              database,
+              target.organizationId,
+              target.teamId,
+              configuration.appId,
+              target.connectionId,
+            );
+            if (binding === undefined) return false;
+            const thread = {
+              organizationId: binding.organizationId,
+              connectionId: binding.id,
+              teamId: binding.teamId,
+              channelId: target.channelId,
+              threadTs: target.threadTs,
+              includeLegacyTargets: binding.legacy === true,
+            };
+            const key = JSON.stringify([
+              "slack-thread-status",
+              thread.organizationId,
+              thread.connectionId,
+              thread.channelId,
+              thread.threadTs,
+            ]);
+            return withSlackStatusCapacity(() =>
+              database.withAdvisoryLock(key, async () => {
+                if (!processing && (await database.hasActiveSlackThreadRun(thread))) return false;
+                await update();
+                return true;
+              }),
+            );
+          },
           billingUrlForOrganization: (organizationId) =>
             organizationBillingUrl(database, options.publicBaseUrl!, organizationId),
           ...(attachments === undefined ? {} : { attachments }),

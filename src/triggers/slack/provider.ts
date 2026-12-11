@@ -115,7 +115,8 @@ export interface SlackOutputContext {
   messageTs: string;
 }
 
-type SlackReactionPhase = "accepted" | "started";
+const SLACK_PROCESSING_STATE = { status: "processing" } as const;
+const SLACK_PROCESSING_PENDING_STATE = { status: "processing_pending" } as const;
 
 const FOLLOW_THREAD_WINDOW_MS = 24 * 60 * 60 * 1_000;
 
@@ -138,6 +139,11 @@ export function createSlackTriggerProvider(options: {
   ): Promise<string | undefined>;
   useLegacyConversationKey?(organizationId: string, connectionId: string): Promise<boolean>;
   client: SlackBotClient;
+  withThreadStatus?: (
+    target: SlackOutputContext,
+    processing: boolean,
+    update: () => Promise<void>,
+  ) => Promise<boolean>;
   attachments?: AttachmentCapabilityRegistry;
   billingUrlForOrganization?: (organizationId: string) => Promise<string>;
   findPostedThread?: import("../../db/types.js").Database["findSlackPostedThread"];
@@ -184,6 +190,76 @@ export function createSlackTriggerProvider(options: {
       legacy,
       conversationKey: slackConversationKey(event, legacy ? undefined : connectionId),
     };
+  }
+
+  async function setThreadStatus(
+    target: SlackOutputContext,
+    processing: boolean,
+  ): Promise<boolean> {
+    const update = options.client.setThreadStatus?.bind(options.client, {
+      organizationId: target.organizationId,
+      teamId: target.teamId,
+      ...(target.connectionId === undefined ? {} : { connectionId: target.connectionId }),
+      channelId: target.channelId,
+      threadTs: target.threadTs,
+      processing,
+    });
+    if (update === undefined) return false;
+    if (options.withThreadStatus !== undefined) {
+      return options.withThreadStatus(target, processing, update);
+    }
+    await update();
+    return true;
+  }
+
+  async function setThreadStatusSafely(target: SlackOutputContext, processing: boolean) {
+    try {
+      return await setThreadStatus(target, processing);
+    } catch (error) {
+      reportFailure(
+        error,
+        { operation: "slack.thread.status", component: "triggers", provider: "slack" },
+        { diagnostic: { teamId: target.teamId, processing } },
+      );
+      return false;
+    }
+  }
+
+  async function startProcessing(
+    context: SlackTriggerContext,
+    _output: SlackOutputContext,
+    reactionState?: TriggerProviderReactionState,
+  ) {
+    if (slackProgress(reactionState) === "processing") return reactionState;
+    const target = reactionTarget(context);
+    await removeLegacyReaction(options.client, target, reactionState);
+    if (options.client.setThreadStatus === undefined) return null;
+    // A lost response can leave processing visible even though Hub could not confirm it.
+    return (await setThreadStatusSafely(target, true))
+      ? SLACK_PROCESSING_STATE
+      : SLACK_PROCESSING_PENDING_STATE;
+  }
+
+  async function failWithNotice(
+    context: SlackTriggerContext,
+    reason: string,
+    reactionState?: TriggerProviderReactionState,
+  ): Promise<null> {
+    const target = reactionTarget(context);
+    await removeLegacyReaction(options.client, target, reactionState);
+    const progress = slackProgress(reactionState);
+    if (progress === "processing" || progress === "processing_pending") {
+      await setThreadStatusSafely(target, false);
+    }
+    await options.client.sendMessage({
+      organizationId: target.organizationId,
+      teamId: target.teamId,
+      ...(target.connectionId === undefined ? {} : { connectionId: target.connectionId }),
+      channelId: target.channelId,
+      threadTs: target.threadTs,
+      content: reason,
+    });
+    return null;
   }
 
   return {
@@ -385,31 +461,19 @@ export function createSlackTriggerProvider(options: {
         },
       };
     },
-    async onDispatchAccepted(context, _outputContext, reactionState) {
-      if (slackReactionPhase(reactionState) !== undefined) return reactionState;
-      await addReactionSafely(options.client, reactionTarget(context), "eyes");
-      return { phase: "accepted" };
-    },
-    async onAgentExecutionStarted(context, _outputContext, reactionState) {
-      if (slackReactionPhase(reactionState) === "started") return reactionState;
-      await replaceReaction(
-        options.client,
-        reactionTarget(context),
-        "eyes",
-        "hourglass_flowing_sand",
-      );
-      return { phase: "started" };
-    },
+    onDispatchAccepted: startProcessing,
+    onAgentExecutionStarted: startProcessing,
     async onAgentExecutionCompleted(context, _outputContext, _result, reactionState) {
       const target = reactionTarget(context);
-      await removeReactionForPhase(options.client, target, reactionState, "started");
-      await addReaction(options.client, target, "white_check_mark");
+      await removeLegacyReaction(options.client, target, reactionState);
+      const progress = slackProgress(reactionState);
+      if (progress === "processing") await setThreadStatus(target, false);
+      if (progress === "processing_pending") await setThreadStatusSafely(target, false);
       return null;
     },
     async onAgentExecutionFailed(context, _output, reason, reactionState) {
-      await failWithNotice(
-        options.client,
-        reactionTarget(context),
+      return failWithNotice(
+        context,
         await agentFailureNotice(
           reason,
           context.target.organizationId,
@@ -417,16 +481,14 @@ export function createSlackTriggerProvider(options: {
         ),
         reactionState,
       );
-      return null;
     },
     async onMachineTerminated(context, reason, reactionState) {
       if (reason === "launch_failed" || reason === "daemon_disconnected") {
-        await failWithNotice(
-          options.client,
-          reactionTarget(context),
-          `Paseo agent failed: ${reason}`,
-          reactionState,
-        );
+        return failWithNotice(context, `Paseo agent failed: ${reason}`, reactionState);
+      }
+      const progress = slackProgress(reactionState);
+      if (progress === "processing" || progress === "processing_pending") {
+        await setThreadStatusSafely(reactionTarget(context), false);
         return null;
       }
       return reactionState;
@@ -506,31 +568,24 @@ function needsSlackUsername(
   );
 }
 
-async function removeReactionForPhase(
+async function removeLegacyReaction(
   client: SlackBotClient,
   target: SlackOutputContext,
   reactionState: TriggerProviderReactionState | undefined,
-  fallbackPhase?: SlackReactionPhase,
 ): Promise<void> {
-  const phase = slackReactionPhase(reactionState) ?? fallbackPhase;
-  if (phase === "accepted") {
-    await removeReactionSafely(client, target, "eyes");
-    return;
-  }
-  if (phase === "started") {
-    await removeReactionSafely(client, target, "hourglass_flowing_sand");
-    return;
-  }
-  await removeReactionSafely(client, target, "eyes");
-  await removeReactionSafely(client, target, "hourglass_flowing_sand");
+  const phase = slackProgress(reactionState);
+  if (phase === "accepted") await removeReactionSafely(client, target, "eyes");
+  if (phase === "started") await removeReactionSafely(client, target, "hourglass_flowing_sand");
 }
 
-function slackReactionPhase(
+function slackProgress(
   reactionState: TriggerProviderReactionState | undefined,
-): SlackReactionPhase | undefined {
+): "processing" | "processing_pending" | "accepted" | "started" | undefined {
   if (typeof reactionState !== "object" || reactionState === null || Array.isArray(reactionState)) {
     return undefined;
   }
+  const status = reactionState["status"];
+  if (status === "processing" || status === "processing_pending") return status;
   const phase = reactionState["phase"];
   return phase === "accepted" || phase === "started" ? phase : undefined;
 }
@@ -607,72 +662,6 @@ async function registerAttachments(
     ),
   );
   return references.map((reference) => attachments.materialize(reference, executionId));
-}
-
-async function replaceReaction(
-  client: SlackBotClient,
-  event: SlackOutputContext,
-  from: string,
-  to: string,
-): Promise<void> {
-  await removeReactionSafely(client, event, from);
-  await addReactionSafely(client, event, to);
-}
-
-async function failWithNotice(
-  client: SlackBotClient,
-  event: SlackOutputContext,
-  reason: string,
-  reactionState?: TriggerProviderReactionState,
-): Promise<void> {
-  await removeReactionForPhase(client, event, reactionState);
-  await addReaction(client, event, "x");
-  await client.sendMessage({
-    organizationId: event.organizationId,
-    teamId: event.teamId,
-    ...(event.connectionId === undefined ? {} : { connectionId: event.connectionId }),
-    channelId: event.channelId,
-    threadTs: event.threadTs,
-    content: reason,
-  });
-}
-
-async function addReaction(
-  client: SlackBotClient,
-  event: SlackOutputContext,
-  name: string,
-): Promise<void> {
-  await client.addReaction({
-    organizationId: event.organizationId,
-    teamId: event.teamId,
-    ...(event.connectionId === undefined ? {} : { connectionId: event.connectionId }),
-    channelId: event.channelId,
-    messageTs: event.messageTs,
-    name,
-  });
-}
-
-async function addReactionSafely(
-  client: SlackBotClient,
-  event: SlackOutputContext,
-  name: string,
-): Promise<void> {
-  try {
-    await client.addReaction({
-      organizationId: event.organizationId,
-      teamId: event.teamId,
-      ...(event.connectionId === undefined ? {} : { connectionId: event.connectionId }),
-      channelId: event.channelId,
-      messageTs: event.messageTs,
-      name,
-    });
-  } catch (error) {
-    reportFailure(
-      error,
-      { operation: "slack.reaction.add", component: "triggers", provider: "slack" },
-      { diagnostic: { teamId: event.teamId, reaction: name } },
-    );
-  }
 }
 
 async function removeReactionSafely(

@@ -7,6 +7,7 @@ import { linearConnectionRequiresReauthorization } from "../providers/linear/cli
 import type {
   AgentExecutionRecord,
   SlackPostedThread,
+  SlackThreadRunTarget,
   AgentExecutionOutputAttempt,
   AgentExecutionHubAcknowledgementInput,
   AgentExecutionHubAcknowledgements,
@@ -418,6 +419,21 @@ class MemoryDatabase implements Database {
 
   async findTriggerRunById(id: string) {
     return this.triggerRuns.get(id);
+  }
+
+  async hasActiveSlackThreadRun(target: SlackThreadRunTarget) {
+    for (const run of this.triggerRuns.values()) {
+      if (run.status === "running" && matchesSlackThread(run, target)) return true;
+    }
+    for (const execution of this.agentExecutions.values()) {
+      if (
+        execution.workflowStepRunId == null &&
+        (execution.status === "spawning" || execution.status === "running") &&
+        matchesSlackThread(execution, target)
+      )
+        return true;
+    }
+    return false;
   }
 
   async findTriggerRunsByProviderEventReceiptId(providerEventReceiptId: string) {
@@ -3759,4 +3775,33 @@ function attachmentSourceKey(
   sourceId: string,
 ): string {
   return `${providerEventReceiptId}:${provider}:${sourceId}`;
+}
+
+function matchesSlackThread(
+  run: { organizationId: string; triggerContext: unknown; outputContext: unknown },
+  target: SlackThreadRunTarget,
+): boolean {
+  if (
+    run.organizationId !== target.organizationId ||
+    slackContextField(run.triggerContext, "provider") !== "slack"
+  )
+    return false;
+
+  const legacyTarget = slackContextField(run.triggerContext, "target");
+  const context = (key: string) =>
+    slackContextField(run.outputContext, key) ?? slackContextField(legacyTarget, key);
+  const event = slackContextField(run.triggerContext, "event");
+  const connectionId =
+    context("connectionId") ??
+    slackContextField(slackContextField(event, "slack"), "connection_id");
+  return (
+    context("teamId") === target.teamId &&
+    context("channelId") === target.channelId &&
+    context("threadTs") === target.threadTs &&
+    (connectionId === target.connectionId || (target.includeLegacyTargets && connectionId == null))
+  );
+}
+
+function slackContextField(value: unknown, field: string): unknown {
+  return typeof value === "object" && value !== null ? Reflect.get(value, field) : undefined;
 }

@@ -33,6 +33,7 @@ import type {
   AgentExecutionOutputAttempt,
   AgentExecutionRecord,
   SlackPostedThread,
+  SlackThreadRunTarget,
   AttachmentProvider,
   AttachmentRecord,
   ConfigurationSyncAttemptRecord,
@@ -586,6 +587,43 @@ class PgDatabase implements Database {
       id,
     ]);
     return rows.rows[0] === undefined ? undefined : toTriggerRunRecord(rows.rows[0]);
+  }
+
+  async hasActiveSlackThreadRun(target: SlackThreadRunTarget) {
+    const result = await query<{ active: boolean }>(
+      this.pool,
+      `select exists (
+         select 1 from (
+           select trigger_context, output_context from trigger_runs
+           where organization_id = $1 and status = 'running'
+           union all
+           select trigger_context, output_context from agent_executions
+           where organization_id = $1 and status in ('spawning', 'running')
+             and workflow_step_run_id is null
+         ) active_runs
+         cross join lateral (
+           select coalesce(
+             output_context->>'connectionId',
+             trigger_context->'target'->>'connectionId',
+             trigger_context->'event'->'slack'->>'connection_id'
+           ) as connection_id
+         ) installation
+         where trigger_context->>'provider' = 'slack'
+           and coalesce(output_context->>'teamId', trigger_context->'target'->>'teamId') = $2
+           and coalesce(output_context->>'channelId', trigger_context->'target'->>'channelId') = $3
+           and coalesce(output_context->>'threadTs', trigger_context->'target'->>'threadTs') = $4
+           and (installation.connection_id = $5 or ($6 and installation.connection_id is null))
+       ) as active`,
+      [
+        target.organizationId,
+        target.teamId,
+        target.channelId,
+        target.threadTs,
+        target.connectionId,
+        target.includeLegacyTargets,
+      ],
+    );
+    return result.rows[0]?.active === true;
   }
 
   async findTriggerRunsByProviderEventReceiptId(providerEventReceiptId: string) {

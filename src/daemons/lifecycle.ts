@@ -334,7 +334,11 @@ export class DaemonDispatchLifecycle {
     if (this.activeExecutionDispatches.has(execution.id)) return;
     const tracked = after
       .then(async () => {
-        await this.notifyExecutionLifecycle(execution, executionFailureReason(execution));
+        // The acceptance hook can set provider progress on the already failed execution.
+        const latest = await this.options.database.findAgentExecutionById(execution.id);
+        if (latest !== undefined) {
+          await this.notifyExecutionLifecycle(latest, executionFailureReason(latest));
+        }
         return undefined;
       })
       .catch((error: unknown) => {

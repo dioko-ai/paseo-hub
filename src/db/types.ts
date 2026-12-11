@@ -748,6 +748,15 @@ interface TriggerRunEvidence {
   createdAt: Date;
 }
 
+export interface SlackThreadRunTarget {
+  organizationId: string;
+  connectionId: string;
+  teamId: string;
+  channelId: string;
+  threadTs: string;
+  includeLegacyTargets: boolean;
+}
+
 export interface AcceptedTriggerRunRecord extends TriggerRunEvidence {
   outcome: "accepted";
   status: "running" | "succeeded" | "failed" | "timed_out";
@@ -1272,6 +1281,7 @@ export interface Database {
     input: CreateRejectedTriggerRunInput,
   ): Promise<{ run: RejectedTriggerRunRecord; created: boolean }>;
   findTriggerRunById(id: string): Promise<TriggerRunRecord | undefined>;
+  hasActiveSlackThreadRun(target: SlackThreadRunTarget): Promise<boolean>;
   findTriggerRunsByProviderEventReceiptId(
     providerEventReceiptId: string,
   ): Promise<TriggerRunRecord[]>;

@@ -229,7 +229,7 @@ test("a rejected GitHub key names the key, and a wrong App ID names the mismatch
     });
     expect(rejection.requestId, "an expected failure still gets a record").toBeTruthy();
     const text = stripAnsi(session.application.logs());
-    for (const secret of [WORKING_CREDENTIALS.GitHub["Client secret"]!, "wrong-key"]) {
+    for (const secret of [WORKING_CREDENTIALS.GitHub["Client secret"], "wrong-key"]) {
       expect(text).not.toContain(secret);
     }
 
@@ -460,14 +460,15 @@ test("Slack Socket Mode connects on plain HTTP with only two tokens", async ({ h
     // The default journey has no public-ingress or OAuth fields.
     const manifest = await slack.copiedManifest();
     expect(manifest).toContain("socket_mode_enabled: true");
+    expect(manifest).toContain("agent_view:");
     expect(manifest).not.toContain("redirect_urls");
     for (const scope of [
       "app_mentions:read",
+      "assistant:write",
       "channels:history",
       "chat:write",
       "files:read",
       "groups:history",
-      "reactions:write",
       "users:read",
     ]) {
       expect(manifest).toContain(`- ${scope}`);
@@ -605,15 +606,13 @@ test("every way a provider can send the operator back is answered in that sectio
     ];
     for (const outcome of returns) {
       await session.returnFromProvider(outcome.provider, outcome.result);
-      const section = surface.section(
-        outcome.provider === "github"
-          ? "GitHub"
-          : outcome.provider === "slack"
-            ? "Slack"
-            : outcome.provider === "discord"
-              ? "Discord"
-              : "Linear",
-      );
+      const labels = {
+        github: "GitHub",
+        slack: "Slack",
+        discord: "Discord",
+        linear: "Linear",
+      } as const;
+      const section = surface.section(labels[outcome.provider]);
       // The provider's own section opens, takes the keyboard, and says what happened there.
       await section.expectExpanded();
       if (outcome.focus === "error") await section.expectFocusedError(outcome.copy);

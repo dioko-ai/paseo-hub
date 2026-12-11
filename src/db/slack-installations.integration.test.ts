@@ -128,6 +128,123 @@ describe("Slack installation migration", () => {
     },
     120_000,
   );
+
+  it.each(["embedded", "postgres"] as const)(
+    "finds active Slack thread runs by installation in %s",
+    async (engine) => {
+      const fixture =
+        engine === "embedded" ? await createEmbeddedFixture() : await createPostgresFixture();
+      try {
+        const { runtime, locks } = fixture;
+        await seedSingleApp(fixture);
+        await runtime.migrate();
+        const database = createDatabase(runtime, locks);
+        const projectId = "30000000-0000-4000-8000-000000000001";
+        await runtime.query(
+          "insert into projects (id, organization_id, name, slug) values ($1, $2, 'Test', 'test')",
+          [projectId, workspaceOwner],
+        );
+        const revision = await database.insertProjectConfigurationRevision({
+          projectId,
+          sourceKind: "manual",
+          sourceEvidence: { kind: "test" },
+          normalizedConfiguration: { environments: [], triggers: [] },
+          contentHash: "slack-thread-status-fixture",
+        });
+        await database.activateProjectConfigurationRevision(projectId, revision.id);
+        const thread = { teamId, channelId: "C123", threadTs: "1717171717.123456" };
+        const original = {
+          ...thread,
+          organizationId: workspaceOwner,
+          connectionId: originalConnectionId,
+          includeLegacyTargets: true,
+        };
+        const second = {
+          ...original,
+          connectionId: "10000000-0000-4000-8000-000000000002",
+          includeLegacyTargets: false,
+        };
+        const createWorkflow = async (
+          workflowDeliveryId: string,
+          triggerContext: unknown,
+          outputContext: unknown,
+        ) => {
+          const receipt = await database.persistManualEvent({
+            organizationId: workspaceOwner,
+            projectId,
+            deliveryId: workflowDeliveryId,
+            source: "manual.test_slack_status",
+            payload: {},
+            receivedAt: new Date(),
+          });
+          if (receipt.status !== "accepted")
+            throw new Error("Expected an accepted trigger receipt");
+          const { run } = await database.createAcceptedTriggerRun({
+            organizationId: workspaceOwner,
+            projectId,
+            configurationRevisionId: revision.id,
+            providerEventReceiptId: receipt.event.providerEventReceiptId,
+            configuredTriggerName: "test-slack-status",
+            prompt: "Check thread status.",
+            inputs: {},
+            triggerContext,
+            outputContext,
+            deadlineAt: new Date(Date.now() + 60_000),
+            stepIds: ["agent"],
+          });
+          return run;
+        };
+
+        const legacyRun = await createWorkflow(
+          "legacy-delivery",
+          { provider: "slack", target: thread },
+          {},
+        );
+        assert.equal(await database.hasActiveSlackThreadRun(original), true);
+        assert.equal(
+          await database.hasActiveSlackThreadRun({ ...original, includeLegacyTargets: false }),
+          false,
+        );
+        assert.equal(await database.hasActiveSlackThreadRun(second), false);
+
+        const secondRun = await createWorkflow(
+          "second-delivery",
+          { provider: "slack", event: { slack: { connection_id: second.connectionId } } },
+          thread,
+        );
+        assert.equal(await database.hasActiveSlackThreadRun(second), true);
+        assert.equal(
+          await database.hasActiveSlackThreadRun({ ...second, organizationId: otherOrganization }),
+          false,
+        );
+        assert.equal(
+          await database.hasActiveSlackThreadRun({ ...second, threadTs: "1717171717.123457" }),
+          false,
+        );
+
+        const standalone = await database.insertAgentExecution({
+          organizationId: workspaceOwner,
+          projectId,
+          configurationRevisionId: revision.id,
+          machineId: null,
+          triggerContext: {
+            provider: "slack",
+            target: { ...thread, connectionId: second.connectionId },
+          },
+          outputContext: {},
+        });
+        await database.succeedTriggerRun(legacyRun.id);
+        await database.succeedTriggerRun(secondRun.id);
+        assert.equal(await database.hasActiveSlackThreadRun(original), false);
+        assert.equal(await database.hasActiveSlackThreadRun(second), true);
+        await database.transitionAgentExecution(standalone.id, "failed", { result: null });
+        assert.equal(await database.hasActiveSlackThreadRun(second), false);
+      } finally {
+        await fixture.cleanup();
+      }
+    },
+    120_000,
+  );
 });
 
 async function createEmbeddedFixture(): Promise<

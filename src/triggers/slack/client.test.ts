@@ -26,6 +26,123 @@ describe("Slack Web API client", () => {
     assert.deepEqual(calls, ["Bearer xoxb-app-a", "Bearer xoxb-app-b"]);
   });
 
+  it("sets and clears status on the selected app, falling back for a channel-based installation", async () => {
+    const calls: {
+      url: string;
+      method: string | undefined;
+      token: string | null;
+      body: unknown;
+    }[] = [];
+    const client = createSlackBotClient({
+      tokenForWorkspace: async (organizationId, teamId, connectionId) => {
+        assert.equal(organizationId, "org-1");
+        assert.equal(teamId, "T1");
+        return connectionId === undefined ? undefined : `xoxb-${connectionId}`;
+      },
+      fetch: async (input, init) => {
+        const url = requestUrl(input);
+        const token = new Headers(init?.headers).get("authorization");
+        calls.push({
+          url,
+          method: init?.method,
+          token,
+          body: typeof init?.body === "string" ? JSON.parse(init.body) : undefined,
+        });
+        if (url.endsWith("/agents.sessions.setStatus") && token === "Bearer xoxb-app-a") {
+          return Response.json({ ok: false, error: "feature_disabled" });
+        }
+        return Response.json({ ok: true });
+      },
+    });
+    const target = { organizationId: "org-1", teamId: "T1", channelId: "C1", threadTs: "1.1" };
+    assert.ok(typeof client.setThreadStatus === "function");
+    for (const connectionId of ["app-a", "app-b"]) {
+      await client.setThreadStatus({ ...target, connectionId, processing: true });
+      await client.setThreadStatus({ ...target, connectionId, processing: false });
+    }
+    const thread = { channel_id: "C1", thread_ts: "1.1" };
+    assert.deepEqual(calls, [
+      {
+        url: "https://slack.com/api/agents.sessions.setStatus",
+        method: "POST",
+        token: "Bearer xoxb-app-a",
+        body: { ...thread, status: "processing" },
+      },
+      {
+        url: "https://slack.com/api/assistant.threads.setStatus",
+        method: "POST",
+        token: "Bearer xoxb-app-a",
+        body: { ...thread, status: "is working…" },
+      },
+      {
+        url: "https://slack.com/api/agents.sessions.setStatus",
+        method: "POST",
+        token: "Bearer xoxb-app-a",
+        body: { ...thread, status: "active" },
+      },
+      {
+        url: "https://slack.com/api/assistant.threads.setStatus",
+        method: "POST",
+        token: "Bearer xoxb-app-a",
+        body: { ...thread, status: "" },
+      },
+      {
+        url: "https://slack.com/api/agents.sessions.setStatus",
+        method: "POST",
+        token: "Bearer xoxb-app-b",
+        body: { ...thread, status: "processing" },
+      },
+      {
+        url: "https://slack.com/api/agents.sessions.setStatus",
+        method: "POST",
+        token: "Bearer xoxb-app-b",
+        body: { ...thread, status: "active" },
+      },
+    ]);
+  });
+
+  it.each(["ratelimited", "invalid_auth", "internal_error"])(
+    "does not fall back to assistant status when Agent Sessions returns %s",
+    async (error) => {
+      const urls: string[] = [];
+      const client = createSlackBotClient({
+        tokenForWorkspace: async () => "xoxb-test",
+        fetch: async (input) => {
+          urls.push(requestUrl(input));
+          return Response.json({ ok: false, error });
+        },
+      });
+      assert.ok(typeof client.setThreadStatus === "function");
+      await assert.rejects(
+        client.setThreadStatus({
+          organizationId: "org-1",
+          teamId: "T1",
+          channelId: "C1",
+          threadTs: "1.1",
+          processing: true,
+        }),
+        (failure: unknown) => failure instanceof SlackApiError && failure.code === error,
+      );
+      assert.deepEqual(urls, ["https://slack.com/api/agents.sessions.setStatus"]);
+    },
+  );
+
+  it.each([
+    "feature_disabled",
+    "not_authorized",
+    "method_not_supported_for_channel_type",
+    "unknown_method",
+    "method_not_found",
+    "method_deprecated",
+    "deprecated_endpoint",
+    "invalid_status",
+    "invalid_thread_ts",
+    "thread_ts_not_allowed",
+    "thread_ts_required",
+  ])("does not retry Slack thread status rejected with %s", (code) => {
+    assert.equal(retryAdvice(new SlackApiError(code)).retryable, false);
+  });
+
   it("looks up the sender profile with the workspace bot token", async () => {
     let request: { url: string; method: string | undefined } | undefined;
     const client = createSlackBotClient({

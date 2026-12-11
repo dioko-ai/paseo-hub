@@ -693,22 +693,21 @@ export function guideUrl(origin: string, path: string): string {
   return path === "" ? origin : `${origin}${path}`;
 }
 
-/**
- * The manifest Slack reads. Scopes come from the same constant the running Slack integration
- * checks installations against, so a manifest the operator pastes can never ask for less than
- * Hub needs.
- */
 export function slackEventsPath(appId?: string): string {
   const path = "/api/integrations/slack/events";
   return appId === undefined ? path : `${path}?appId=${encodeURIComponent(appId)}`;
 }
 
+/** Use the Hub installation scopes plus the permission Slack assigns to declared agents. */
 export function slackManifest(
   origin: string,
   transport: "socket" | "webhook" = "socket",
   eventsPath: string | null = slackEventsPath(),
 ): string {
-  const scopes = SLACK_REQUIRED_BOT_SCOPES.map((scope) => `      - ${scope}`).join("\n");
+  const scopes = [...SLACK_REQUIRED_BOT_SCOPES, "assistant:write"]
+    .sort()
+    .map((scope) => `      - ${scope}`)
+    .join("\n");
   const webhook =
     transport === "webhook"
       ? `  redirect_urls:\n    - ${origin}/api/integrations/slack/callback\n`
@@ -720,6 +719,8 @@ export function slackManifest(
   return `display_information:
   name: Paseo
 features:
+  agent_view:
+    agent_description: Runs coding work from Slack mentions.
   bot_user:
     display_name: Paseo
     always_online: false

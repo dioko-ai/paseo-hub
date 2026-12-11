@@ -25,7 +25,7 @@ describe("Slack connection client", () => {
           access_token: "xoxb-token",
           bot_user_id: "UBOT",
           scope:
-            "app_mentions:read,channels:history,chat:write,files:read,groups:history,reactions:write,users:read",
+            "app_mentions:read,channels:history,chat:write,files:read,groups:history,users:read",
           team: { id: "T1", name: "Acme" },
         });
       },
@@ -36,7 +36,7 @@ describe("Slack connection client", () => {
     assert.equal(authorization.searchParams.get("state"), "random-state");
     assert.equal(
       authorization.searchParams.get("scope"),
-      "app_mentions:read,channels:history,chat:write,files:read,groups:history,reactions:write,users:read",
+      "app_mentions:read,channels:history,chat:write,files:read,groups:history,users:read",
     );
     assert.equal(
       authorization.searchParams.get("redirect_uri"),
@@ -55,7 +55,6 @@ describe("Slack connection client", () => {
         "chat:write",
         "files:read",
         "groups:history",
-        "reactions:write",
         "users:read",
       ],
     });

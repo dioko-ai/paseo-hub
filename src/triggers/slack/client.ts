@@ -50,6 +50,13 @@ const SLACK_API_TIMEOUT_MS = 10_000;
 const SLACK_THREAD_REPLIES_MAX_PAGES = 10;
 const SLACK_THREAD_CONTEXT_LIMIT = 50;
 const SLACK_REACTION_TARGET_GONE = ["message_not_found", "channel_not_found"] as const;
+const SLACK_AGENT_SESSIONS_UNAVAILABLE = new Set([
+  "feature_disabled",
+  "missing_scope",
+  "no_permission",
+  "unknown_method",
+  "method_not_found",
+]);
 
 export interface SlackAttachmentMetadata {
   id: string;
@@ -89,6 +96,13 @@ export interface SlackBotClient {
       channelId: string;
       threadTs: string;
       content: string;
+    },
+  ): Promise<void>;
+  setThreadStatus?(
+    input: SlackInstallationTarget & {
+      channelId: string;
+      threadTs: string;
+      processing: boolean;
     },
   ): Promise<void>;
   addReaction(
@@ -150,11 +164,22 @@ const SLACK_ERROR_KINDS = new Map<string, FailureKind>([
   ["no_permission", "permissionMissing"],
   ["not_allowed_token_type", "permissionMissing"],
   ["not_in_channel", "forbidden"],
+  ["not_authorized", "forbidden"],
+  ["feature_disabled", "forbidden"],
+  ["method_not_supported_for_channel_type", "forbidden"],
+  ["unknown_method", "forbidden"],
+  ["method_not_found", "forbidden"],
+  ["method_deprecated", "forbidden"],
+  ["deprecated_endpoint", "forbidden"],
   ["is_archived", "forbidden"],
   ["restricted_action", "forbidden"],
   ["channel_not_found", "notFound"],
   ["message_not_found", "notFound"],
   ["invalid_name", "validation"],
+  ["invalid_status", "validation"],
+  ["invalid_thread_ts", "validation"],
+  ["thread_ts_not_allowed", "validation"],
+  ["thread_ts_required", "validation"],
   ["too_many_reactions", "validation"],
 ]);
 
@@ -361,6 +386,28 @@ export function createSlackBotClient(options: {
         unfurl_links: false,
         unfurl_media: false,
       }),
+    async setThreadStatus(input) {
+      const thread = { channel_id: input.channelId, thread_ts: input.threadTs };
+      try {
+        await call(input, "agents.sessions.setStatus", {
+          ...thread,
+          status: input.processing ? "processing" : "active",
+        });
+        return;
+      } catch (error) {
+        // The compatibility method also supports app installations without Agent Sessions.
+        if (
+          !(error instanceof SlackApiError) ||
+          !SLACK_AGENT_SESSIONS_UNAVAILABLE.has(error.code)
+        ) {
+          throw error;
+        }
+      }
+      await call(input, "assistant.threads.setStatus", {
+        ...thread,
+        status: input.processing ? "is working…" : "",
+      });
+    },
     // A retried delivery finds the reaction already in place, or already gone. When the
     // message or its channel is gone there is nothing left to react to, and retrying
     // cannot succeed.
