@@ -131,6 +131,7 @@ export function createSlackTriggerProvider(options: {
   client: SlackBotClient;
   attachments?: AttachmentCapabilityRegistry;
   billingUrlForOrganization?: (organizationId: string) => Promise<string>;
+  findPostedThread?: import("../../db/types.js").Database["findSlackPostedThread"];
   /** When an agent last started in this conversation, for `follow_threads`. */
   lastAgentStartInConversation?(projectId: string, key: string): Promise<Date | undefined>;
 }): TriggerProvider<"slack", SlackTriggerContext, SlackOutputContext, SlackMaterializedContext> {
@@ -147,6 +148,20 @@ export function createSlackTriggerProvider(options: {
       slackConversationKey(event),
     );
     return started !== undefined && Date.now() - started.getTime() < FOLLOW_THREAD_WINDOW_MS;
+  }
+
+  async function findActivePostedThread(
+    trigger: { organizationId: string; connectionId?: string | null | undefined },
+    event: NormalizedSlackMentionEvent,
+  ) {
+    if (!trigger.connectionId || event.threadTs === null) return undefined;
+    const thread = await options.findPostedThread?.(
+      trigger.organizationId,
+      trigger.connectionId,
+      event.channelId,
+      event.threadTs,
+    );
+    return thread && thread.expiresAt.getTime() > Date.now() ? thread : undefined;
   }
 
   return {
@@ -169,71 +184,66 @@ export function createSlackTriggerProvider(options: {
       const event = needsSlackUsername(stored.configuration.triggers, rawEvent.author.id)
         ? await enrichSlackAuthor(rawEvent, trigger.organizationId, options.client)
         : rawEvent;
+      const postedThread = await findActivePostedThread(trigger, rawEvent);
+      if (postedThread && postedThread.projectId !== trigger.projectId)
+        return "trigger_filters_rejected";
+      const candidates = stored.configuration.triggers.filter(
+        ({ filters }) => filters?.postedThreadOrigin === postedThread?.triggerName,
+      );
       const matchedTriggers = matchSlackTriggers(
-        stored.configuration,
+        { triggers: candidates },
         event,
         botUserId,
         trigger.connectionId,
-        await followsThread(stored.configuration.triggers, event, trigger.projectId),
+        postedThread !== undefined || (await followsThread(candidates, event, trigger.projectId)),
       );
       if (matchedTriggers.length === 0) return "trigger_filters_rejected";
       const matches: TriggerProviderMatch<SlackTriggerContext, SlackOutputContext>[] = [];
 
+      const outputContext: SlackOutputContext = {
+        provider: "slack",
+        organizationId: trigger.organizationId,
+        teamId: rawEvent.teamId,
+        channelId: rawEvent.channelId,
+        threadTs: rawEvent.threadTs ?? rawEvent.messageTs,
+        messageTs: rawEvent.messageTs,
+      };
+      const triggerContext: SlackTriggerContext = {
+        provider: "slack",
+        target: outputContext,
+        event: buildSlackMergeData(rawEvent, botUserId, trigger.connectionId),
+      };
+      const conversation = {
+        key: postedThread?.continuationKey ?? slackConversationKey(rawEvent),
+        label: "Slack thread",
+      };
       for (const match of matchedTriggers) {
         const compiledTrigger = stored.configuration.triggers.find(
           (candidate) => candidate.name === match.trigger.name,
         );
         if (compiledTrigger === undefined)
           throw new Error(`compiled trigger not found: ${match.trigger.name}`);
-        const outputContext: SlackOutputContext = {
-          provider: "slack",
-          organizationId: trigger.organizationId,
-          teamId: rawEvent.teamId,
-          channelId: rawEvent.channelId,
-          threadTs: rawEvent.threadTs ?? rawEvent.messageTs,
-          messageTs: rawEvent.messageTs,
-        };
-        const triggerContext: SlackTriggerContext = {
-          provider: "slack",
-          target: outputContext,
-          event: buildSlackMergeData(rawEvent, botUserId, trigger.connectionId),
-        };
         const invocation = parseInvocation(
           rawEvent.content,
           compiledTrigger.inputs,
           undefined,
           readSlackInvocationParserMessage(rawEvent, botUserId, compiledTrigger.filters),
         );
-        if (invocation.status === "accepted") {
-          if (!matchesInputFilters(invocation.inputs, compiledTrigger.filters?.inputs)) continue;
-        }
-        if (invocation.status === "rejected") {
-          matches.push({
-            conversation: {
-              key: slackConversationKey(rawEvent),
-              label: "Slack thread",
-            },
-            triggerName: match.trigger.name,
-            triggerContext,
-            outputContext,
-            configurationRevisionId: stored.revision.id,
-            hubConfig: stored.configuration,
-            invocation,
-          });
-          continue;
-        }
-        matches.push({
-          conversation: {
-            key: slackConversationKey(rawEvent),
-            label: "Slack thread",
-          },
+        const matched = {
+          conversation,
           triggerName: match.trigger.name,
           triggerContext,
           outputContext,
           configurationRevisionId: stored.revision.id,
           hubConfig: stored.configuration,
-          invocation,
-        });
+        };
+        if (invocation.status === "rejected") {
+          matches.push({ ...matched, invocation });
+          continue;
+        }
+        if (matchesInputFilters(invocation.inputs, compiledTrigger.filters?.inputs)) {
+          matches.push({ ...matched, invocation });
+        }
       }
       return matches.length === 0 ? "trigger_filters_rejected" : matches;
     },

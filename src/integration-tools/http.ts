@@ -18,6 +18,7 @@ export class IntegrationHttpError extends IntegrationToolError {
 export interface IntegrationToolCall {
   name: string;
   organizationId: string;
+  executionId: string;
   grant: IntegrationToolGrant;
   args: Record<string, unknown>;
 }

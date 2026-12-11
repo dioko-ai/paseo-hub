@@ -17,7 +17,9 @@ function grantSchema(channelId: z.ZodString) {
 
 export const IntegrationToolGrantsSchema = z
   .strictObject({
-    slack: grantSchema(slackChannelId).optional(),
+    slack: grantSchema(slackChannelId)
+      .extend({ follow_posted_threads: z.literal(true).optional() })
+      .optional(),
     discord: grantSchema(discordId).optional(),
   })
   .refine((grants) => integrationProviders.some((provider) => grants[provider] !== undefined), {
@@ -39,6 +41,9 @@ export function normalizeIntegrationToolGrants(
       actions: integrationActions.filter((action) => grant.actions.includes(action)),
       channels: [...new Set(grant.channels)].toSorted(),
     };
+  }
+  if (grants.slack?.follow_posted_threads && normalized.slack) {
+    normalized.slack.follow_posted_threads = true;
   }
   return normalized;
 }

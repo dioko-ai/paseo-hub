@@ -745,6 +745,25 @@ export const agentSessions = pgTable(
   ],
 );
 
+export const slackPostedThreads = pgTable(
+  "slack_posted_threads",
+  {
+    organizationId: text("organization_id").notNull(),
+    projectId: uuid("project_id")
+      .notNull()
+      .references(() => projects.id),
+    connectionId: uuid("connection_id")
+      .notNull()
+      .references(() => slackConnections.id, { onDelete: "cascade" }),
+    channelId: text("channel_id").notNull(),
+    threadTs: text("thread_ts").notNull(),
+    continuationKey: text("continuation_key").notNull(),
+    triggerName: text("trigger_name").notNull(),
+    expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
+  },
+  (table) => [primaryKey({ columns: [table.connectionId, table.channelId, table.threadTs] })],
+);
+
 export const agentExecutions = pgTable(
   "agent_executions",
   {

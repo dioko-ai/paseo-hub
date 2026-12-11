@@ -173,6 +173,8 @@ export function createSlackRegistration(
           ...(attachments === undefined ? {} : { attachments }),
           botUserIdForWorkspace: async (organizationId, teamId) =>
             (await findSlackBindingForOrganization(database, organizationId, teamId))?.botUserId,
+          findPostedThread: (organizationId, connectionId, channelId, threadTs) =>
+            database.findSlackPostedThread(organizationId, connectionId, channelId, threadTs),
           lastAgentStartInConversation: async (projectId, key) => {
             const session = await database.findAgentSessionByKey(projectId, key);
             if (session === undefined) return undefined;

@@ -91,6 +91,17 @@ export interface MachineRecord {
   specs: unknown;
 }
 
+export interface SlackPostedThread {
+  organizationId: string;
+  projectId: string;
+  connectionId: string;
+  channelId: string;
+  threadTs: string;
+  continuationKey: string;
+  triggerName: string;
+  expiresAt: Date;
+}
+
 export interface AgentExecutionRecord {
   agentSessionId: string | null;
   agentSessionAction: import("../agent-sessions/index.js").AgentSessionAction | null;
@@ -1228,6 +1239,13 @@ export interface Database {
   readonly executionAuthority: import("../execution-authority/index.js").ExecutionAuthorityStore;
   readonly webhooks: import("../triggers/webhook/index.js").WebhookStore;
   readonly schedules: import("../triggers/schedule/index.js").ScheduleStore;
+  saveSlackPostedThread(thread: SlackPostedThread): Promise<void>;
+  findSlackPostedThread(
+    organizationId: string,
+    connectionId: string,
+    channelId: string,
+    threadTs: string,
+  ): Promise<SlackPostedThread | undefined>;
   findAgentSessionByKey(
     projectId: string,
     key: string,

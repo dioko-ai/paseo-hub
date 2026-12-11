@@ -5,6 +5,7 @@ import type { LaunchMachineIntent } from "../dispatcher/launch-machine-intent.js
 import { linearConnectionRequiresReauthorization } from "../providers/linear/client.js";
 import type {
   AgentExecutionRecord,
+  SlackPostedThread,
   AgentExecutionOutputAttempt,
   AgentExecutionHubAcknowledgementInput,
   AgentExecutionHubAcknowledgements,
@@ -2494,6 +2495,24 @@ class MemoryDatabase implements Database {
   async findAgentSession(id: string) {
     return structuredClone(this.agentSessions.get(id));
   }
+  private readonly slackPostedThreads = new Map<string, SlackPostedThread>();
+
+  async saveSlackPostedThread(thread: SlackPostedThread) {
+    const key = JSON.stringify([thread.connectionId, thread.channelId, thread.threadTs]);
+    if (!this.slackPostedThreads.has(key))
+      this.slackPostedThreads.set(key, structuredClone(thread));
+  }
+
+  async findSlackPostedThread(
+    organizationId: string,
+    connectionId: string,
+    channelId: string,
+    threadTs: string,
+  ) {
+    const thread = this.slackPostedThreads.get(JSON.stringify([connectionId, channelId, threadTs]));
+    return thread?.organizationId === organizationId ? structuredClone(thread) : undefined;
+  }
+
   async findAgentSessionByKey(projectId: string, key: string) {
     return structuredClone(
       [...this.agentSessions.values()].find(

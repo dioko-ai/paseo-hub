@@ -1076,9 +1076,12 @@ function buildStepIntent(
       ? {}
       : {
           continuation: {
-            key: continuationKey(step.continuation, run.conversation, (value) =>
-              renderExpressionTemplate(value, context),
-            ),
+            key:
+              trigger.on === "manual.run" && step.tools?.slack?.follow_posted_threads
+                ? `slack-posted-thread:${run.id}`
+                : continuationKey(step.continuation, run.conversation, (value) =>
+                    renderExpressionTemplate(value, context),
+                  ),
             compatibility: {
               agent,
               target: environment,

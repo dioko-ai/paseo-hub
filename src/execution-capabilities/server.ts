@@ -249,6 +249,7 @@ async function callExecutionTool(
   try {
     const integration = await callIntegrationTool({
       name: toolName,
+      executionId: execution.id,
       organizationId: execution.organizationId,
       grants: execution.launchIntent?.tools,
       handlers: options.integrationTools,
