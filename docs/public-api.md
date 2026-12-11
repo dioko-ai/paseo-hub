@@ -70,7 +70,8 @@ An opted-in manual run can call `slack_post` with `follow_thread: true` on a top
 records Slack's confirmed channel and timestamp alongside the originating trigger and continuation
 key. For the following 24 hours, the Slack route for that trigger can reuse the agent, subject to
 its current channel and sender filters. The paired trigger events share integration tools, including
-`slack_post` for in-thread replies.
+`slack_post` for in-thread replies. A shared prompt that uses `${{ paseo.context }}` receives
+`null` on manual kickoff and Slack context on each follow-up.
 
 The Slack app must receive `message.channels` or `message.groups` events to follow replies without a
 mention. Both checked-in app manifests request these events. For an existing app, enable the relevant
