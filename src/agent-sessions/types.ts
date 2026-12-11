@@ -3,6 +3,11 @@ import type { OutputToolDefinition } from "../execution-capabilities/outputs.js"
 
 export type AgentSessionAction = "created" | "continued" | "restored";
 
+export interface AgentModelSettings {
+  modelId: string | null;
+  thinkingOptionId: string | null;
+}
+
 export interface AgentSessionRecord {
   id: string;
   organizationId: string;
@@ -13,6 +18,8 @@ export interface AgentSessionRecord {
   workspaceId: string | null;
   compatibility: string;
   creationOptions: DaemonCreateAgentOptions;
+  /** Absent until the first change. Null while a config request may have partially applied. */
+  modelSettings?: AgentModelSettings | null;
   capabilityTokenHash: string;
   tools: readonly OutputToolDefinition[];
 }

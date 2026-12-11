@@ -17,7 +17,10 @@ export interface DaemonEnvironmentTarget {
 }
 
 export interface LaunchMachineIntent {
-  continuation?: { key: string | null; compatibility: unknown };
+  continuation?: {
+    key: string | null;
+    compatibility: { agent?: TriggerAgentConfig; [key: string]: unknown };
+  };
   kind: "launch_machine";
   organizationId: string;
   projectId: string;

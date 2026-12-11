@@ -303,11 +303,8 @@ export function createSlackTriggerProvider(options: {
           },
         };
       }
-      const visibleMessages = history.messages.filter(
-        (message) => !isIgnoredSlackMessage(message.content),
-      );
       const messages = await Promise.all(
-        visibleMessages.map(async (message) => ({
+        history.messages.map(async (message) => ({
           ts: message.ts,
           content: message.content,
           author: message.author,

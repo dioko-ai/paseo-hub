@@ -17,7 +17,7 @@ import {
   deriveAgentExecutionCompletionToken,
   hashAgentExecutionCompletionToken,
 } from "../agent-executions/completion-token.js";
-import type { AgentSessionAction, AgentSessionRecord } from "./types.js";
+import type { AgentModelSettings, AgentSessionAction, AgentSessionRecord } from "./types.js";
 export type { AgentSessionRecord, AgentSessionAction } from "./types.js";
 
 export class AgentSessionError extends Error {}
@@ -83,11 +83,6 @@ export class AgentSessions {
         this.outputs.materialize(input.intent.allowOutputs, input.intent.outputContext),
         input.intent.tools,
       );
-      const compatibility = fingerprint({
-        settings: policy?.compatibility,
-        tools,
-        grants: input.intent.tools,
-      });
       let session = await findSession();
       if (session && (await isFinishedCredentialedSession(session))) {
         // Completion may have raced credential preparation. Retry outside the lock.
@@ -96,6 +91,11 @@ export class AgentSessions {
         session = undefined;
       }
       const id = session?.id ?? deriveSessionId(projectId, `execution:${input.executionId}`);
+      const compatibility = fingerprint({
+        settings: continuationSettings(policy?.compatibility, session),
+        tools,
+        grants: input.intent.tools,
+      });
       if (session && session.compatibility !== compatibility) {
         throw new AgentSessionError(
           "Continuation settings differ from the existing agent; use a different key or choose a new agent",
@@ -161,6 +161,14 @@ export class AgentSessions {
         action,
         startupTimeoutMs,
       );
+      if (continuationKey !== null) {
+        const execution = await this.requireDeliverableExecution(input.executionId);
+        // The session action is recorded before send. A replay of that send must not reapply
+        // older settings after a later arrival has already changed the model.
+        if (execution.agentSessionAction === null) {
+          await this.applyModelSettings(input, { ...session, agentId }, startupTimeoutMs);
+        }
+      }
       await this.database.attachExecutionToSession(input.executionId, id, action);
       const unsubscribe = await this.deliver(input, agentId, startupTimeoutMs);
       return { agentId, unsubscribe, action };
@@ -196,6 +204,44 @@ export class AgentSessions {
     return action;
   }
 
+  private async applyModelSettings(
+    input: { intent: LaunchMachineIntent; connection: AgentConnection },
+    session: AgentSessionRecord & { agentId: string },
+    startupTimeoutMs: number,
+  ): Promise<void> {
+    const desired: AgentModelSettings = {
+      modelId: input.intent.agent.model ?? null,
+      thinkingOptionId: input.intent.agent.thinkingOptionId ?? null,
+    };
+    const previous =
+      session.modelSettings === undefined
+        ? {
+            modelId: session.creationOptions.model ?? null,
+            thinkingOptionId: session.creationOptions.thinkingOptionId ?? null,
+          }
+        : session.modelSettings;
+    const config = {
+      ...(desired.modelId === previous?.modelId ? {} : { modelId: desired.modelId }),
+      ...(desired.thinkingOptionId === previous?.thinkingOptionId
+        ? {}
+        : { thinkingOptionId: desired.thinkingOptionId }),
+    };
+    if (Object.keys(config).length === 0) return;
+
+    await this.database.saveAgentSession({ ...session, modelSettings: null });
+    await input.connection.configure(session.agentId, config, startupTimeoutMs);
+    await this.database.saveAgentSession({ ...session, modelSettings: desired });
+  }
+
+  private async requireDeliverableExecution(executionId: string): Promise<AgentExecutionRecord> {
+    const execution = await this.database.findAgentExecutionById(executionId);
+    if (!execution || !isActive(execution)) throw new AgentSessionError("execution_terminal");
+    if (execution.deadlineAt !== null && execution.deadlineAt.getTime() <= this.now()) {
+      throw new AgentSessionError("execution_deadline_exceeded");
+    }
+    return execution;
+  }
+
   private async deliver(
     input: {
       executionId: string;
@@ -208,11 +254,7 @@ export class AgentSessions {
   ): Promise<() => void> {
     const unsubscribe = await input.connection.watch(agentId, input.onEvent);
     try {
-      const execution = await this.database.findAgentExecutionById(input.executionId);
-      if (!execution || !isActive(execution)) throw new AgentSessionError("execution_terminal");
-      if (execution.deadlineAt !== null && execution.deadlineAt.getTime() <= this.now()) {
-        throw new AgentSessionError("execution_deadline_exceeded");
-      }
+      const execution = await this.requireDeliverableExecution(input.executionId);
       const context: string[] = [];
       if (input.intent.continuation !== undefined) {
         context.push(
@@ -300,6 +342,23 @@ function deriveSessionId(projectId: string, key: string): string {
     .digest("hex");
   return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-5${hex.slice(13, 16)}-a${hex.slice(17, 20)}-${hex.slice(20, 32)}`;
 }
+function continuationSettings(
+  settings: NonNullable<LaunchMachineIntent["continuation"]>["compatibility"] | undefined,
+  session: AgentSessionRecord | undefined,
+) {
+  if (!session || !settings?.agent) return settings;
+  // The stored fingerprint describes the original creation options. Substitute only the
+  // live-editable fields so saved sessions and creation receipts keep their original identity.
+  return {
+    ...settings,
+    agent: {
+      ...settings.agent,
+      model: session.creationOptions.model,
+      thinkingOptionId: session.creationOptions.thinkingOptionId,
+    },
+  };
+}
+
 function fingerprint(value: unknown): string {
   return createHash("sha256")
     .update(

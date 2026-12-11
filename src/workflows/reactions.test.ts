@@ -363,6 +363,7 @@ describe("workflow-owned provider reactions", () => {
       agents: {
         create: async (key) => ({ id: key, workspaceId: "workspace", status: "idle" }),
         get: async (id) => ({ id, workspaceId: "workspace", status: "idle" }),
+        configure: async () => {},
         send: async () => {},
         control: async () => {},
         restore: async () => false,
@@ -685,6 +686,7 @@ async function runTwoStepWorkflow<
         return { id: key, workspaceId: "workspace", status: "idle" };
       },
       get: async (id) => ({ id, workspaceId: "workspace", status: "idle" }),
+      configure: async () => {},
       send: async () => {},
       control: async () => {},
       restore: async () => false,

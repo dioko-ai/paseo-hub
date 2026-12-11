@@ -1136,6 +1136,38 @@ ${this.failureArtifacts()}`,
   async enableAgentContinuation(realAgent?: RealAgentScenario): Promise<void> {
     if (realAgent) await this.installRealAgentConfiguration(realAgent);
     else await this.installProductionConfiguration();
+    await this.editActiveConfiguration((configuration) => {
+      for (const environment of configuration.environments) {
+        if (environment.kind !== "daemon") throw new Error("Expected daemon environment");
+        environment.worktree = {
+          mode: "branch-off",
+          newBranch: "continuation-${{ paseo.execution.id }}",
+        };
+      }
+      const trigger = configuration.triggers.find(
+        (item) => item.name === (realAgent ? "finalize" : "e2e-discord"),
+      )!;
+      for (const step of trigger.steps) {
+        step.continuation = realAgent
+          ? { mode: "key", key: "real-agent-continuation" }
+          : { mode: "conversation" };
+        if (!realAgent) step.background = true;
+      }
+    });
+  }
+
+  async changeCapabilityTriggerModel(model: string): Promise<void> {
+    await this.editActiveConfiguration((configuration) => {
+      const step = configuration.triggers.find((item) => item.name === "e2e-discord")?.steps[0];
+      if (!step || "selector" in step.agent)
+        throw new Error("Expected the capability trigger agent");
+      step.agent.model = model;
+    });
+  }
+
+  private async editActiveConfiguration(
+    edit: (configuration: ReturnType<typeof parseCompiledHubConfig>) => void,
+  ): Promise<void> {
     const result = await this.requirePool().query<{
       id: string;
       normalized_configuration: unknown;
@@ -1147,22 +1179,7 @@ ${this.failureArtifacts()}`,
     const row = result.rows[0];
     if (!row) throw new Error("Missing test configuration");
     const configuration = structuredClone(parseCompiledHubConfig(row.normalized_configuration));
-    for (const environment of configuration.environments) {
-      if (environment.kind !== "daemon") throw new Error("Expected daemon environment");
-      environment.worktree = {
-        mode: "branch-off",
-        newBranch: "continuation-${{ paseo.execution.id }}",
-      };
-    }
-    const trigger = configuration.triggers.find(
-      (item) => item.name === (realAgent ? "finalize" : "e2e-discord"),
-    )!;
-    for (const step of trigger.steps) {
-      step.continuation = realAgent
-        ? { mode: "key", key: "real-agent-continuation" }
-        : { mode: "conversation" };
-      if (!realAgent) step.background = true;
-    }
+    edit(configuration);
     await this.requirePool().query(
       "update project_configuration_revisions set normalized_configuration = $2 where id = $1",
       [row.id, configuration],
@@ -1205,14 +1222,20 @@ ${this.failureArtifacts()}`,
   async completedCapabilityRun(executionId: string) {
     await this.observe(async () => {
       const [result, outputs] = await Promise.all([
-        this.requirePool().query<{ status: string }>(
-          "select status from agent_executions where id = $1",
+        this.requirePool().query<{ status: string; result: unknown }>(
+          "select status, result from agent_executions where id = $1",
           [executionId],
         ),
         readJsonLines(this.outputFile),
       ]);
+      const execution = result.rows[0];
+      if (execution?.status === "failed") {
+        throw new Error(`Capability run failed: ${JSON.stringify(execution.result)}
+
+${this.failureArtifacts()}`);
+      }
       return (
-        result.rows[0]?.status === "succeeded" &&
+        execution?.status === "succeeded" &&
         outputs.some((value) => value["agentExecutionId"] === executionId)
       );
     }, "capability reply and completion");
@@ -1225,6 +1248,7 @@ ${this.failureArtifacts()}`,
     if (!record || !output) throw new Error("Capability evidence is incomplete");
     return {
       reply: requiredString(asRecord(output["args"]), "content"),
+      model: requiredString(record, "model"),
       outputContext: output["outputContext"],
       replySucceeded: record["replySucceeded"] === true,
       duplicateRejected: record["duplicateRejected"] === true,

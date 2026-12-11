@@ -17,9 +17,11 @@ class PhaseFiveAgent {
 
   async newSession(params) {
     this.cwd = params.cwd;
+    this.model = "standard";
     this.hubMcp = params.mcpServers?.find((server) => server.name === "hub");
     return {
       sessionId: crypto.randomUUID(),
+      configOptions: this.configOptions(),
       modes: {
         currentModeId: "default",
         availableModes: [{ id: "default", name: "Default" }],
@@ -29,7 +31,7 @@ class PhaseFiveAgent {
 
   async loadSession(params) {
     const session = await this.newSession(params);
-    return { modes: session.modes };
+    return { modes: session.modes, configOptions: session.configOptions };
   }
 
   async authenticate() {
@@ -38,6 +40,28 @@ class PhaseFiveAgent {
 
   async setSessionMode() {
     return {};
+  }
+
+  configOptions() {
+    return [
+      {
+        type: "select",
+        category: "model",
+        id: "model",
+        name: "Model",
+        currentValue: this.model,
+        options: [
+          { value: "standard", name: "Standard" },
+          { value: "alternate", name: "Alternate" },
+        ],
+      },
+    ];
+  }
+
+  async setSessionConfigOption({ configId, value }) {
+    if (configId !== "model") throw new Error(`Unknown config option ${configId}`);
+    this.model = value;
+    return { configOptions: this.configOptions() };
   }
 
   async cancel() {}
@@ -73,6 +97,7 @@ class PhaseFiveAgent {
       `${JSON.stringify({
         prompt,
         cwd: this.cwd,
+        model: this.model,
         output,
         executionId,
         completionUrl: this.hubMcp?.url ?? null,

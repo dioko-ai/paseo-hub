@@ -23,7 +23,7 @@ describeHubE2E("Paseo Hub cross-repository contract", () => {
     assert.deepEqual(shutdown?.leakedProcesses ?? [], []);
   }, 120_000);
 
-  it("continues a hidden conversation through session tools and restores its archived workspace", async () => {
+  it("continues a hidden conversation after a model change and restores its archived workspace", async () => {
     await hub.connect();
     await hub.daemonIsConnected();
     await hub.enableAgentContinuation();
@@ -31,14 +31,17 @@ describeHubE2E("Paseo Hub cross-repository contract", () => {
     const firstResult = await hub.completedCapabilityRun(first.executionId);
     assert.equal(firstResult.replySucceeded, true);
     assert.equal(firstResult.duplicateRejected, true);
+    assert.equal(firstResult.model, "standard");
     await hub.sessionIdleWasAcknowledged(first.executionId);
     await hub.sessionIsArchived(first.executionId);
     const session = await hub.sessionEvidence(first.executionId);
+    await hub.changeCapabilityTriggerModel("alternate");
     const second = await hub.runCapabilityTrigger("continuation-second", "one-thread");
     assert.equal(second.agentId, first.agentId);
     assert.deepEqual(await hub.sessionEvidence(second.executionId), session);
     const secondResult = await hub.completedCapabilityRun(second.executionId);
     assert.equal(secondResult.replySucceeded, true);
+    assert.equal(secondResult.model, "alternate");
     assert.deepEqual(secondResult.outputContext, {
       provider: "discord",
       guildId: "guild-original",

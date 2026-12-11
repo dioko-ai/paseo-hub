@@ -137,6 +137,7 @@ describe("durable Hub action acknowledgement state", () => {
           return agent;
         },
         get: async () => agent,
+        configure: async () => {},
         restore: async () => true,
         control: async () => {},
         watch: async () => {
@@ -265,6 +266,7 @@ describe("durable Hub action acknowledgement state", () => {
           if (reads === 1) throw new DaemonResponseLostError();
           return { id, workspaceId: "workspace", status: "idle" };
         },
+        configure: async () => {},
         send: async () => {
           sends++;
         },
@@ -606,6 +608,7 @@ class AcknowledgementConnection implements DaemonConnection {
     get: async () => {
       throw new Error("not used");
     },
+    configure: async () => {},
     send: async () => {
       throw new Error("not used");
     },
