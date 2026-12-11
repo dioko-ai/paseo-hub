@@ -16,6 +16,7 @@ import { OrganizationTriggerStore } from "../store.js";
 import { acceptingAgentValidator } from "../../test-utils/agent-validator.js";
 import { DurableWorkflowEngine } from "../../workflows/engine.js";
 import { createUnlimitedEntitlementsService } from "../../entitlements/test-utils.js";
+import { seedChatConnections } from "../../test-utils/fake-chat.js";
 import { scheduleYaml } from "./test-fixture.js";
 import { createScheduleProvider } from "./index.js";
 import { DispatchedManualRunSchema } from "../../public-api/contracts.js";
@@ -174,6 +175,61 @@ describe.each(["embedded", "postgres"] as const)("schedule on %s", (kind) => {
       expect(await fixture.receipts()).toHaveLength(1);
       expect(await fixture.count("workflow_wakeups")).toBe(1);
     } finally {
+      await fixture.close();
+    }
+  });
+
+  it("starts a scheduled Slack thread in its own continuable session", async () => {
+    const fixture = await setup(kind);
+    const connection = new ScheduleTestDaemon();
+    let time = new Date();
+    const runtime = createHubRuntime({
+      database: fixture.database,
+      entitlements: createUnlimitedEntitlementsService(),
+      publicApi: { status: "unavailable" },
+      publicBaseUrl: "http://schedule.test",
+      completionTokenSecret: "schedule-test-secret",
+      executionDeadlineClock: { now: () => time.getTime(), schedule: () => () => {} },
+      daemonConnections: scheduleTestDaemonConnections(fixture.daemonId, () => connection),
+    });
+    try {
+      await fixture.bundle.runtime.query(
+        `insert into "user" (id, name, email) values ('schedule-user', 'Test', 'schedule@example.test')`,
+      );
+      await seedChatConnections(fixture.bundle.runtime, "schedule-org", "schedule-user");
+      const yaml = scheduleYaml.replace(
+        "run:\n",
+        `  slack.mention:
+    connection: test-slack
+    filters:
+      channels: [CALLOWED]
+      from_users: [UTEST]
+run:
+  tools:
+    slack:
+      connection: test-slack
+      actions: [post]
+      channels: [CALLOWED]
+      follow_posted_threads: true
+`,
+      );
+      await fixture.store.save({ yaml, userId: null });
+      time = await fixture.due();
+      expect(await fixture.database.schedules.tick(time)).toBe(1);
+      await runtime.processWorkflowOutbox();
+      await expect.poll(() => connection.launches.length).toBe(1);
+
+      const [receipt] = await fixture.receipts();
+      const [run] = await fixture.database.findTriggerRunsByProviderEventReceiptId(receipt!.id);
+      const session = await fixture.database.findAgentSessionByKey(
+        run!.projectId,
+        `slack-posted-thread:${run!.id}`,
+      );
+      expect(session).toBeDefined();
+      expect(session!.tools.map(({ name }) => name)).toEqual(["finish_execution", "slack_post"]);
+      expect(connection.prompts[0]).toContain(time.toISOString());
+    } finally {
+      await runtime.stop();
       await fixture.close();
     }
   });
