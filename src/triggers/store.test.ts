@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import { describe, it } from "vitest";
+import { parseCompiledHubConfig } from "../config/compiler.js";
 import { createMemoryDatabase } from "../db/memory.js";
-import type { Database } from "../db/types.js";
+import type { Database, SlackConnectionRecord } from "../db/types.js";
 import {
   acceptingAgentValidator,
   catalogAgentValidator,
@@ -25,6 +26,48 @@ describe("organization trigger store", () => {
     assert.equal(second.enabled, false);
     assert.equal((await database.listProjectsForOrganization("org")).length, 0);
     assert.equal((await store.activeRevision(second)).version, 2);
+  });
+
+  it("retains an implicit app pin on unchanged saves after a second app is added", async () => {
+    const database = await enrolledDatabase();
+    const connections: SlackConnectionRecord[] = [
+      {
+        id: "00000000-0000-4000-8000-000000000001",
+        organizationId: "org",
+        teamId: "T1",
+        slug: "triage",
+        teamName: "Acme",
+        botUserId: "U1",
+        botAccessToken: "fixture",
+        scopes: [],
+        providerApplicationId: "A1",
+        legacy: false,
+      },
+    ];
+    database.organizationConnectionUsage = async () => ({
+      github: [],
+      discord: [],
+      linear: [],
+      slack: connections,
+    });
+    const store = new OrganizationTriggerStore(database, "org", acceptingAgentValidator());
+    const yaml = triggerYaml(true).replace(
+      "manual.run: {}",
+      "slack.mention: { filters: { from_users: [U1] } }",
+    );
+    const { trigger } = await store.save({ yaml, userId: null });
+    connections.push({
+      ...connections[0]!,
+      id: "00000000-0000-4000-8000-000000000002",
+      slug: "deploy",
+      providerApplicationId: "A2",
+    });
+    const saved = await store.save({ triggerId: trigger.id, yaml, userId: null });
+    const revision = await store.activeRevision(saved.trigger);
+    assert.equal(
+      parseCompiledHubConfig(revision.normalizedConfiguration).triggers[0]?.filters?.slackAppId,
+      "A1",
+    );
   });
 
   it("fails validation before creating storage when the daemon is unknown", async () => {

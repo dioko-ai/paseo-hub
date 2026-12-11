@@ -20,6 +20,7 @@ import { type PromptPartialBundleFile } from "../config/prompt-partials.js";
 import type {
   ConnectionProvider,
   Database,
+  OrganizationConnectionUsage,
   ProjectConfigurationRevisionRecord,
   ProjectTriggerRoute,
 } from "../db/types.js";
@@ -505,6 +506,7 @@ async function resolveCompiledConfiguration(
   database: Database,
   organizationId: string,
   configuration: CompiledHubConfig,
+  requireExplicitSlackConnection = true,
 ): Promise<CompileConfigurationResult> {
   const daemons = (await database.listDaemonsForOrganization(organizationId)).filter(
     ({ status, permissions }) => status === "active" && permissions.includes("hub.execute"),
@@ -539,6 +541,7 @@ async function resolveCompiledConfiguration(
     database,
     organizationId,
     configuration.triggers,
+    requireExplicitSlackConnection,
   );
   const issues = [...daemonIssues, ...triggerCompilation.issues];
   if (issues.length > 0) {
@@ -560,6 +563,7 @@ export async function resolveTriggerConfigurationForOrganization(
   database: Database,
   organizationId: string,
   configuration: CompiledHubConfig,
+  options: { preserveLegacySlackSelection?: boolean } = {},
 ): Promise<
   | {
       success: true;
@@ -577,7 +581,12 @@ export async function resolveTriggerConfigurationForOrganization(
       issues: readonly { path: readonly (string | number)[]; message: string }[];
     }
 > {
-  const resolved = await resolveCompiledConfiguration(database, organizationId, configuration);
+  const resolved = await resolveCompiledConfiguration(
+    database,
+    organizationId,
+    configuration,
+    !options.preserveLegacySlackSelection,
+  );
   if (!resolved.success) {
     return {
       success: false,
@@ -646,6 +655,7 @@ async function compileTriggers(
   database: Database,
   organizationId: string,
   triggers: readonly CompiledTrigger[],
+  requireExplicitSlackConnection = false,
 ): Promise<{
   triggers: CompiledTrigger[];
   routes: ProjectTriggerRoute[];
@@ -674,15 +684,18 @@ async function compileTriggers(
       continue;
     }
     const authored = readAuthoredResource(provider, filter);
-    const candidates = connectionCandidates(provider, usage, filter);
-    const authoredConnection = filter?.connection;
-    if (typeof authoredConnection === "string" && candidates.length === 0) {
-      issues.push({
-        path: triggerFilterPath(trigger, "connection"),
-        message: `"${authoredConnection}" does not match any ${providerLabel(provider)} connection (${formatConnectionCandidates(provider, usage[provider])})`,
-      });
+    const selection = selectTriggerConnections(
+      trigger,
+      provider,
+      usage,
+      authored,
+      requireExplicitSlackConnection,
+    );
+    if ("issue" in selection) {
+      issues.push(selection.issue);
       continue;
     }
+    const { candidates, slackAppId } = selection;
     if (authored !== undefined) {
       const resolved = await resolveResource(
         database,
@@ -722,10 +735,7 @@ async function compileTriggers(
       continue;
     }
 
-    const nextFilter: CompiledTriggerFilter | undefined =
-      typeof authoredConnection === "string" && filter !== undefined
-        ? { ...filter, connectionId: candidates[0]!.id }
-        : filter;
+    const nextFilter = bindTriggerFilter(filter, candidates[0]?.id, slackAppId);
     compiled.push({ ...trigger, ...(nextFilter === undefined ? {} : { filters: nextFilter }) });
     for (const connection of candidates) {
       routes.push({
@@ -762,15 +772,86 @@ function readAuthoredResource(
   return typeof value === "string" && value.length > 0 ? value : undefined;
 }
 
-function connectionCandidates(
+function selectTriggerConnections(
+  trigger: CompiledTrigger,
   provider: ConnectionProvider,
-  usage: Awaited<ReturnType<Database["organizationConnectionUsage"]>>,
-  filters: CompiledTrigger["filters"] | undefined,
-) {
-  const connections = usage[provider];
-  const authoredSlug = filters?.["connection"];
-  if (typeof authoredSlug !== "string") return connections;
-  return connections.filter((connection) => connection.slug === authoredSlug);
+  usage: OrganizationConnectionUsage,
+  authoredResource: string | undefined,
+  requireExplicitSlackConnection: boolean,
+):
+  | {
+      candidates: readonly OrganizationConnectionUsage[ConnectionProvider][number][];
+      slackAppId?: string;
+    }
+  | {
+      issue: { path: readonly (string | number)[]; message: string };
+    } {
+  const authoredSlug = trigger.filters?.connection;
+  if (authoredSlug !== undefined) {
+    const candidates = usage[provider].filter(({ slug }) => slug === authoredSlug);
+    if (candidates.length > 0) return { candidates };
+    return {
+      issue: {
+        path: triggerFilterPath(trigger, "connection"),
+        message: `"${authoredSlug}" does not match any ${providerLabel(provider)} connection (${formatConnectionCandidates(provider, usage[provider])})`,
+      },
+    };
+  }
+  if (provider !== "slack") return { candidates: usage[provider] };
+  const explicitWorkspace = usage.slack.find(({ slug }) => slug === authoredResource);
+  if (explicitWorkspace !== undefined) return { candidates: [explicitWorkspace] };
+
+  const appId = trigger.filters?.slackAppId;
+  if (appId !== undefined) {
+    return {
+      candidates: usage.slack.filter(
+        ({ providerApplicationId }) => providerApplicationId === appId,
+      ),
+      slackAppId: appId,
+    };
+  }
+  return selectImplicitSlackConnections(trigger, usage.slack, requireExplicitSlackConnection);
+}
+
+function selectImplicitSlackConnections(
+  trigger: CompiledTrigger,
+  connections: OrganizationConnectionUsage["slack"],
+  requireExplicitSlackConnection: boolean,
+): ReturnType<typeof selectTriggerConnections> {
+  const appIds = new Set(
+    connections.flatMap(({ providerApplicationId }) =>
+      providerApplicationId === null ? [] : [providerApplicationId],
+    ),
+  );
+  if (requireExplicitSlackConnection && appIds.size > 1) {
+    return {
+      issue: {
+        path: triggerFilterPath(trigger, "connection"),
+        message: "Choose a Slack connection when multiple Slack apps are installed.",
+      },
+    };
+  }
+  // Old wildcard triggers retain the original application's installations after an upgrade.
+  const candidates = requireExplicitSlackConnection
+    ? connections
+    : connections.filter(
+        ({ legacy, providerApplicationId }) => legacy !== false || providerApplicationId === null,
+      );
+  const slackAppId = candidates.find(
+    ({ providerApplicationId }) => providerApplicationId !== null,
+  )?.providerApplicationId;
+  return { candidates, ...(slackAppId == null ? {} : { slackAppId }) };
+}
+
+function bindTriggerFilter(
+  filter: CompiledTriggerFilter | undefined,
+  connectionId: string | undefined,
+  slackAppId: string | undefined,
+): CompiledTriggerFilter | undefined {
+  if (filter?.connection !== undefined && connectionId !== undefined) {
+    return { ...filter, connectionId };
+  }
+  return slackAppId === undefined ? filter : { ...filter, slackAppId };
 }
 
 async function resolveResource(
@@ -790,10 +871,15 @@ async function resolveResource(
     return { connectionId: repository.connectionId, resourceId: String(repository.repositoryId) };
   }
   if (provider === "slack") {
-    const connection = (await database.organizationConnectionUsage(organizationId)).slack.find(
-      ({ id, slug, teamId }) =>
-        (teamId === resource || slug === resource) && allowedConnectionIds.has(id),
+    const installations = (await database.organizationConnectionUsage(organizationId)).slack.filter(
+      ({ id }) => allowedConnectionIds.has(id),
     );
+    const matches = installations.filter(({ teamId }) => teamId === resource);
+    const legacyMatches = matches.filter(({ legacy }) => legacy === true);
+    const teamMatch = matches.length === 1 ? matches[0] : undefined;
+    const legacyMatch = legacyMatches.length === 1 ? legacyMatches[0] : undefined;
+    const connection =
+      installations.find(({ slug }) => slug === resource) ?? teamMatch ?? legacyMatch;
     return connection === undefined
       ? undefined
       : { connectionId: connection.id, resourceId: connection.teamId };

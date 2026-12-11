@@ -128,9 +128,50 @@ describe("Slack registration", () => {
     assert.equal(activated, true);
     assert.equal(
       response.headers.get("location"),
-      "https://callback.test/o/org/integrations?app=slack&result=slack_connected",
+      "https://callback.test/o/org/integrations?app=slack&result=slack_connected&appId=A1",
     );
     assert.equal(callback.boundInstallation?.teamName, "Acme");
+  });
+
+  it("does not bind a callback that returns another Slack app's installation", async () => {
+    const callback = callbackDatabase();
+    const client = new CompletingSlackConnectionFake();
+    client.exchangeCode = async () => ({
+      appId: "A2",
+      teamId: "T1",
+      teamName: "Acme",
+      botUserId: "UBOT2",
+      botAccessToken: "xoxb-other-app",
+      scopes: [],
+    });
+    const registration = createSlackRegistration({
+      database: callback.database,
+      auth: new RegistrationAuth(),
+      applicationBaseUrl: "https://hub.test",
+      publicBaseUrl: "https://callback.test",
+      configuration: slackConfiguration(),
+      connectionClient: client,
+      botClient: new SlackBotFake(),
+      configurationVersion: 1,
+    });
+    const start = await registration.connection.actions["start"]!(
+      new Request("https://hub.test/start?organizationSlug=org", { method: "POST" }),
+    );
+    const state = new URL(
+      z.object({ url: z.string() }).parse(await start.json()).url,
+    ).searchParams.get("state");
+    assert(state !== null);
+
+    const response = await registration.connection.actions["callback"]!(
+      new Request(`https://hub.test/callback?state=${state}&code=accepted`),
+    );
+
+    assert.equal(client.verified, false);
+    assert.equal(callback.boundInstallation, undefined);
+    assert.equal(
+      new URL(response.headers.get("location")!).searchParams.get("result"),
+      "connection_invalid",
+    );
   });
 
   it("does not activate or bind Slack when the returned bot token fails", async () => {

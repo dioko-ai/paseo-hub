@@ -11,6 +11,7 @@ export default defineConfig(({ command, isPreview }) => {
   return {
     build: { outDir: ".output" },
     envDir: false,
+    server: { host: "0.0.0.0", allowedHosts: ["dko-box"] },
     resolve: { alias: { "@": fileURLToPath(new URL("./src", import.meta.url)) } },
     plugins: [tanstackStart({ server: { entry: "./start-server.ts" } }), tailwindcss(), react()],
   };

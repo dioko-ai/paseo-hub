@@ -4,6 +4,28 @@ import { classifyFailure, retryAdvice } from "../../failures/index.js";
 import { createSlackBotClient, SlackApiError } from "./client.js";
 
 describe("Slack Web API client", () => {
+  it("uses the selected installation across API calls to the same workspace", async () => {
+    const calls: string[] = [];
+    const client = createSlackBotClient({
+      tokenForWorkspace: async (organizationId, teamId, connectionId) => {
+        assert.equal(organizationId, "org-1");
+        assert.equal(teamId, "T1");
+        return connectionId === undefined ? undefined : `xoxb-${connectionId}`;
+      },
+      fetch: async (_input, init) => {
+        calls.push(new Headers(init?.headers).get("authorization") ?? "");
+        return Response.json({ ok: true });
+      },
+    });
+    const target = { organizationId: "org-1", teamId: "T1", channelId: "C1" };
+    await client.sendMessage({ ...target, connectionId: "app-a", threadTs: "1.1", content: "a" });
+    await client.addReaction({ ...target, connectionId: "app-b", messageTs: "1.1", name: "eyes" });
+    await assert.rejects(() =>
+      client.sendMessage({ ...target, threadTs: "1.1", content: "missing" }),
+    );
+    assert.deepEqual(calls, ["Bearer xoxb-app-a", "Bearer xoxb-app-b"]);
+  });
+
   it("looks up the sender profile with the workspace bot token", async () => {
     let request: { url: string; method: string | undefined } | undefined;
     const client = createSlackBotClient({

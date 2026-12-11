@@ -39,6 +39,7 @@ export type SlackRegistrationConfiguration =
       transport: "socket";
       appId: string;
       appToken: string;
+      name?: string;
     }
   | {
       transport: "webhook";
@@ -46,6 +47,7 @@ export type SlackRegistrationConfiguration =
       clientId: string;
       clientSecret: string;
       signingSecret: string;
+      name?: string;
     };
 
 export interface CreateSlackRegistrationOptions {
@@ -136,8 +138,16 @@ export function createSlackRegistration(
   const bot =
     options.botClient ??
     createSlackBotClient({
-      tokenForWorkspace: async (organizationId, teamId) =>
-        (await findSlackBindingForOrganization(database, organizationId, teamId))?.botAccessToken,
+      tokenForWorkspace: async (organizationId, teamId, connectionId) =>
+        (
+          await findSlackBindingForOrganization(
+            database,
+            organizationId,
+            teamId,
+            configuration.appId,
+            connectionId,
+          )
+        )?.botAccessToken,
       ...(options.fetch === undefined ? {} : { fetch: options.fetch }),
     });
   const connection =
@@ -171,8 +181,22 @@ export function createSlackRegistration(
           billingUrlForOrganization: (organizationId) =>
             organizationBillingUrl(database, options.publicBaseUrl!, organizationId),
           ...(attachments === undefined ? {} : { attachments }),
-          botUserIdForWorkspace: async (organizationId, teamId) =>
-            (await findSlackBindingForOrganization(database, organizationId, teamId))?.botUserId,
+          botUserIdForWorkspace: async (organizationId, teamId, connectionId) =>
+            (
+              await findSlackBindingForOrganization(
+                database,
+                organizationId,
+                teamId,
+                configuration.appId,
+                connectionId,
+              )
+            )?.botUserId,
+          useLegacyConversationKey: async (organizationId, connectionId) => {
+            const binding = await database.findSlackConnectionById(organizationId, connectionId);
+            return (
+              binding?.providerApplicationId === configuration.appId && binding.legacy === true
+            );
+          },
           findPostedThread: (organizationId, connectionId, channelId, threadTs) =>
             database.findSlackPostedThread(organizationId, connectionId, channelId, threadTs),
           lastAgentStartInConversation: async (projectId, key) => {
@@ -215,9 +239,17 @@ async function findSlackBindingForOrganization(
   database: Database,
   organizationId: string,
   teamId: string,
+  appId: string,
+  connectionId?: string,
 ): Promise<SlackConnectionRecord | undefined> {
-  const binding = await database.findSlackConnectionForOrganization(organizationId, teamId);
-  return binding?.organizationId === organizationId && hasRequiredSlackScopes(binding.scopes)
+  const binding =
+    connectionId === undefined
+      ? await database.findSlackConnectionForOrganization(organizationId, teamId, appId)
+      : await database.findSlackConnectionById(organizationId, connectionId);
+  return binding?.organizationId === organizationId &&
+    binding.teamId === teamId &&
+    binding.providerApplicationId === appId &&
+    hasRequiredSlackScopes(binding.scopes)
     ? binding
     : undefined;
 }
@@ -376,7 +408,10 @@ async function completeAuthorization(
     });
     returnRoute = attempt.returnRoute;
     callbackOrigin = attempt.callbackOrigin;
+    if (attempt.providerApplicationId !== options.configuration.appId)
+      throw new SlackCallbackError();
     const installation = await client.exchangeCode(code);
+    if (installation.appId !== options.configuration.appId) throw new SlackCallbackError();
     await client.verifyInstallation(installation);
     if (!hasRequiredSlackScopes(installation.scopes)) throw new SlackBotVerificationError();
     const binding = slackBinding(state, access, installation);
@@ -395,7 +430,14 @@ async function completeAuthorization(
     } else {
       await options.database.bindSlackConnection(binding);
     }
-    return connectionResult(callbackOrigin, attempt.returnRoute, "slack_connected", "slack");
+    return connectionResult(
+      callbackOrigin,
+      attempt.returnRoute,
+      "slack_connected",
+      "slack",
+      undefined,
+      installation.appId,
+    );
   } catch (error) {
     if (error instanceof SlackBotVerificationError) {
       reportFailure(

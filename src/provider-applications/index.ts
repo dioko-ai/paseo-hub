@@ -30,6 +30,7 @@ export type SlackProviderApplicationConfiguration =
       transport: "socket";
       appId: string;
       appToken: string;
+      name?: string;
       expectedVersion?: number;
     }
   | {
@@ -39,6 +40,7 @@ export type SlackProviderApplicationConfiguration =
       clientId: string;
       clientSecret: string;
       signingSecret: string;
+      name?: string;
       expectedVersion?: number;
     };
 
@@ -78,11 +80,14 @@ export interface StoredProviderApplication {
   verifiedAt: Date;
   updatedAt: Date;
   updatedByUserId: string | null;
+  slackActive?: boolean;
+  legacySlackApp?: boolean;
 }
 
 export interface ProviderApplicationStore {
-  read(provider: Provider): Promise<StoredProviderApplication | undefined>;
+  read(provider: Provider, appId?: string): Promise<StoredProviderApplication | undefined>;
   readAll(): Promise<readonly StoredProviderApplication[]>;
+  removeObsoleteSlackEnvironmentActivations?(appId?: string): Promise<void>;
   save(input: {
     provider: Provider;
     configuration: ProviderApplicationConfiguration;
@@ -94,6 +99,7 @@ export interface ProviderApplicationStore {
     provider: Provider;
     identity: ProviderApplicationIdentity;
     configurationVersion: number;
+    legacySlackApp?: boolean;
   }): Promise<void>;
   completeSlackInstallation(input: {
     configuration: SlackProviderApplicationConfiguration;
@@ -138,9 +144,14 @@ export interface ProviderRuntimeOwner {
     activation?: {
       expectedConfigurationVersion: number | undefined;
       activateConfiguration: boolean;
+      legacySlackApp?: boolean;
     },
   ): Promise<ProviderRuntimeCandidate>;
-  identity?(provider: Provider): ProviderApplicationIdentity | undefined;
+  identity?(provider: Provider, appId?: string): ProviderApplicationIdentity | undefined;
+  slackDelivery?(
+    appId?: string,
+  ): { status(): SlackDeliveryStatus; retry(): Promise<void> } | undefined;
+  ownsLegacySlackEndpoint?(appId: string): boolean;
   onSlackInstallation?(
     handler: (input: {
       configuration: unknown;
@@ -220,6 +231,7 @@ export interface ProviderApplicationView {
 export interface ProviderApplicationOverview {
   callbackOrigin: string;
   providers: Record<Provider, ProviderApplicationView>;
+  slackApplications?: readonly ProviderApplicationView[];
 }
 
 export interface ProviderApplicationResult {
@@ -340,12 +352,19 @@ export interface ProviderApplications {
     provider: Provider,
     organizationId: string,
     surface?: ProviderApplicationSurface,
+    appId?: string,
   ): Promise<{ url: string }>;
   configureSlackSocket(
     request: Request,
-    input: { appToken: string; botToken: string; expectedVersion?: number },
+    input: {
+      appToken: string;
+      botToken: string;
+      expectedVersion?: number;
+      appId?: string;
+      name?: string;
+    },
   ): Promise<ProviderApplicationResult>;
-  retrySlackSocket(request: Request): Promise<void>;
+  retrySlackSocket(request: Request, appId?: string): Promise<void>;
 }
 
 interface ProviderApplicationsOptions {
@@ -384,14 +403,14 @@ export function createProviderApplications(
     async overview(request) {
       await requireOperator(options, request);
       const callbackOrigin = await safeCallbackOrigin(options, request);
-      const stored = new Map(
-        (await options.store.readAll()).map((value) => [value.provider, value]),
-      );
+      const applications = await options.store.readAll();
+      const stored = new Map(applications.map((value) => [value.provider, value]));
+      const slackApplications = await slackApplicationViews(options, applications);
       const entries = await Promise.all(
         // eslint-disable-next-line complexity -- this is the single projection of provider state.
         PROVIDERS.map(async (provider) => {
           const environment = options.environment[provider];
-          const persisted = stored.get(provider);
+          const persisted = provider === "slack" ? undefined : stored.get(provider);
           const resolved = environment ?? persisted?.configuration;
           const connections = await options.inventory.connectedIdentities(provider);
           const identity = options.runtime.identity?.(provider) ?? persisted?.identity ?? null;
@@ -428,14 +447,20 @@ export function createProviderApplications(
       ) {
         throw new Error("provider overview is incomplete");
       }
-      return { callbackOrigin, providers: { github, slack, discord, linear } };
+      return {
+        callbackOrigin,
+        providers: { github, slack: slackApplications[0] ?? slack, discord, linear },
+        slackApplications,
+      };
     },
 
     async verifyAndSave(request, provider, input, surface) {
       rejectMutation(options, request);
       const account = await requireOperator(options, request);
       const callbackOrigin = await safeCallbackOrigin(options, request);
-      if (options.environment[provider] !== undefined) {
+      if (input.provider === "slack") {
+        requireEditableSlackApplication(options, input.appId);
+      } else if (options.environment[provider] !== undefined) {
         throw new ProviderApplicationError("managedByEnvironment");
       }
       if (input.provider !== provider) throw new ProviderApplicationError("invalidInput");
@@ -465,21 +490,19 @@ export function createProviderApplications(
       });
     },
 
-    async beginConnection(request, provider, organizationId, surface) {
+    async beginConnection(request, provider, organizationId, surface, appId) {
       rejectMutation(options, request);
       await requireOperator(options, request);
       const callbackOrigin = await safeCallbackOrigin(options, request);
       if (provider === "linear") requireHttpsOrigin(callbackOrigin);
       return serialize(queues, provider, async () => {
-        const stored = await options.store.read(provider);
-        const configuration = options.environment[provider] ?? stored?.configuration;
-        if (configuration === undefined || options.beginCandidateConnection === undefined) {
-          throw new ProviderApplicationError("invalidInput");
-        }
-        const configurationVersion =
-          options.environment[provider] === undefined ? stored!.version : 0;
-        const identity = options.runtime.identity?.(provider) ?? stored?.identity;
-        if (identity === undefined) throw new ProviderApplicationError("invalidInput");
+        const { configuration, configurationVersion, identity } = await connectionConfiguration(
+          options,
+          provider,
+          appId,
+        );
+        const begin = options.beginCandidateConnection;
+        if (begin === undefined) throw new ProviderApplicationError("invalidInput");
         let candidate: ProviderRuntimeCandidate | undefined;
         try {
           candidate = await options.runtime.prepare(
@@ -492,7 +515,7 @@ export function createProviderApplications(
           if (candidate.beginConnection === undefined) {
             throw new Error("provider connection unavailable");
           }
-          const result = await options.beginCandidateConnection(
+          const result = await begin(
             request,
             organizationId,
             providerApplicationReturnRoute(surface),
@@ -510,9 +533,7 @@ export function createProviderApplications(
     async configureSlackSocket(request, input) {
       rejectMutation(options, request);
       const account = await requireOperator(options, request);
-      if (options.environment.slack !== undefined) {
-        throw new ProviderApplicationError("managedByEnvironment");
-      }
+      if (input.appId !== undefined) requireEditableSlackApplication(options, input.appId);
       if (options.slackSocketVerifier === undefined) {
         throw new ProviderApplicationError("internal");
       }
@@ -531,6 +552,12 @@ export function createProviderApplications(
           }
           throw new ProviderApplicationError("internal", undefined, { cause: error });
         }
+        if (input.appId !== undefined && installation.appId !== input.appId) {
+          throw new ProviderApplicationError("identityConflict");
+        }
+        requireEditableSlackApplication(options, installation.appId);
+        const previous = await options.store.read("slack", installation.appId);
+        const expectedVersion = slackInstallationVersion(previous, input.expectedVersion);
         const configuration = {
           provider: "slack" as const,
           transport: "socket" as const,
@@ -540,7 +567,7 @@ export function createProviderApplications(
         const identity = {
           provider: "slack" as const,
           id: installation.appId,
-          name: installation.appId,
+          name: input.name ?? previous?.identity.name ?? installation.appId,
         };
         let candidate: ProviderRuntimeCandidate | undefined;
         try {
@@ -549,13 +576,18 @@ export function createProviderApplications(
             configuration,
             await safeCallbackOrigin(options, request),
             identity,
-            (input.expectedVersion ?? 0) + 1,
+            (expectedVersion ?? 0) + 1,
+            {
+              expectedConfigurationVersion: expectedVersion,
+              activateConfiguration: false,
+              legacySlackApp: previous?.legacySlackApp ?? false,
+            },
           );
           await candidate.start();
           const saved = await options.store.completeSlackSocketApplication({
             configuration,
             identity,
-            expectedVersion: input.expectedVersion,
+            expectedVersion,
             updatedByUserId: account.account.id,
             organizationId,
             installation,
@@ -581,15 +613,142 @@ export function createProviderApplications(
         }
       });
     },
-    async retrySlackSocket(request) {
+    async retrySlackSocket(request, appId) {
       rejectMutation(options, request);
       await requireOperator(options, request);
-      if (options.slackDelivery === undefined) {
+      const delivery =
+        options.runtime.slackDelivery?.(appId) ??
+        (appId === undefined ? options.slackDelivery : undefined);
+      if (delivery === undefined) {
         throw new ProviderApplicationError("invalidInput");
       }
-      await options.slackDelivery.retry();
+      await delivery.retry();
     },
   };
+}
+
+async function slackApplicationViews(
+  options: ProviderApplicationsOptions,
+  applications: readonly StoredProviderApplication[],
+): Promise<ProviderApplicationView[]> {
+  const installed = await options.inventory.connectedIdentities("slack");
+  const environment = options.environment.slack;
+  const entries = activeSlackApplications(applications, environment).flatMap((app) =>
+    app.configuration.provider === "slack" && app.identity.provider === "slack"
+      ? [
+          {
+            configuration: app.configuration,
+            identity: app.identity,
+            version: app.version,
+            managed: false,
+            legacy: app.legacySlackApp === true,
+          },
+        ]
+      : [],
+  );
+  if (environment?.provider === "slack") {
+    const identity = options.runtime.identity?.("slack", environment.appId);
+    entries.unshift({
+      configuration: environment,
+      identity:
+        identity?.provider === "slack"
+          ? identity
+          : {
+              provider: "slack",
+              id: environment.appId,
+              name: "Slack app",
+            },
+      version: 0,
+      managed: true,
+      legacy: options.runtime.ownsLegacySlackEndpoint?.(environment.appId) ?? true,
+    });
+  }
+  return Promise.all(
+    entries.map(async ({ configuration, identity, version, managed, legacy }) => {
+      const connections = installed.filter(
+        (connection) => connection.applicationId === identity.id,
+      );
+      const delivery = options.runtime.slackDelivery?.(identity.id)?.status();
+      const identifiers = { ...publicIdentifiers(configuration) };
+      if (configuration.transport === "webhook") {
+        identifiers["eventsPath"] = legacy
+          ? "/api/integrations/slack/events"
+          : `/api/integrations/slack/events?appId=${encodeURIComponent(identity.id)}`;
+      }
+      const view: ProviderApplicationView = {
+        provider: "slack",
+        status: providerStatus(managed, identity, connections),
+        managedByEnvironment: managed,
+        identifiers,
+        identity,
+        connections,
+        eventsConfigured: acceptsEvents(configuration),
+        lastEventAt:
+          (await options.inventory.lastEventAt("slack", identity, version))?.toISOString() ?? null,
+        replaceable: connections.length === 0,
+        configurationVersion: version,
+      };
+      if (delivery !== undefined) view.deliveryStatus = delivery;
+      return view;
+    }),
+  );
+}
+
+async function connectionConfiguration(
+  options: ProviderApplicationsOptions,
+  provider: Provider,
+  appId: string | undefined,
+): Promise<{
+  configuration: ProviderApplicationConfiguration;
+  configurationVersion: number;
+  identity: ProviderApplicationIdentity;
+}> {
+  const environment = options.environment[provider];
+  const matchingEnvironment =
+    environment?.provider === "slack" && appId !== undefined && environment.appId !== appId
+      ? undefined
+      : environment;
+  const identity = options.runtime.identity?.(
+    provider,
+    matchingEnvironment?.provider === "slack" ? matchingEnvironment.appId : appId,
+  );
+  if (matchingEnvironment !== undefined && identity !== undefined) {
+    return { configuration: matchingEnvironment, configurationVersion: 0, identity };
+  }
+  const stored = await options.store.read(provider, provider === "slack" ? appId : undefined);
+  if (
+    stored === undefined ||
+    (provider === "slack" && activeSlackApplications([stored], environment).length === 0)
+  ) {
+    throw new ProviderApplicationError("invalidInput");
+  }
+  return {
+    configuration: matchingEnvironment ?? stored.configuration,
+    configurationVersion: matchingEnvironment === undefined ? stored.version : 0,
+    identity: identity ?? stored.identity,
+  };
+}
+
+function slackInstallationVersion(
+  previous: StoredProviderApplication | undefined,
+  expectedVersion: number | undefined,
+): number | undefined {
+  // The Add flow can explicitly reactivate a verified installation whose old credentials were
+  // shadowed by environment settings. It still has to reverify and win the version check.
+  if (previous?.slackActive === false && expectedVersion === undefined) return previous.version;
+  if (previous?.version !== expectedVersion)
+    throw new ProviderApplicationError("configurationConflict");
+  return expectedVersion;
+}
+
+function requireEditableSlackApplication(
+  options: ProviderApplicationsOptions,
+  appId: string,
+): void {
+  const managed = options.environment.slack;
+  if (managed?.provider === "slack" && managed.appId === appId) {
+    throw new ProviderApplicationError("managedByEnvironment");
+  }
 }
 
 function rejectMutation(options: ProviderApplicationsOptions, request: Request): void {
@@ -772,14 +931,21 @@ export async function activateProviderApplicationsAtStartup(options: {
   logger?: Pick<typeof logger, "info" | "error">;
 }): Promise<readonly { provider: Provider; error: unknown }[]> {
   const failures: { provider: Provider; error: unknown }[] = [];
-  const storedProviders = new Map(
-    (await options.store.readAll()).map((configuration) => [configuration.provider, configuration]),
+  const applications = await options.store.readAll();
+  const legacySlackId = applications.find((app) => app.legacySlackApp)?.identity.id;
+  const environmentSlack = options.environment.slack;
+  await options.store.removeObsoleteSlackEnvironmentActivations?.(
+    environmentSlack?.provider === "slack" ? environmentSlack.appId : undefined,
   );
-  for (const provider of PROVIDERS) {
-    const environmentConfiguration = options.environment[provider];
-    const stored = storedProviders.get(provider);
+  const startup = providerStartupCandidates(applications, options.environment);
+  for (const { provider, environmentConfiguration, stored } of startup) {
     const configuration = environmentConfiguration ?? stored?.configuration;
     if (configuration === undefined) continue;
+    const legacySlackApp =
+      provider === "slack" &&
+      (stored?.legacySlackApp === true ||
+        (environmentConfiguration?.provider === "slack" &&
+          (legacySlackId === undefined || legacySlackId === environmentConfiguration.appId)));
     const scrubValues = sensitiveConfigurationValues(configuration);
     const phase = <T>(
       name: "identity" | "inventory" | "prepare" | "start" | "activate" | "cleanup",
@@ -793,6 +959,14 @@ export async function activateProviderApplicationsAtStartup(options: {
       );
       const claimLegacyConnections = await phase("inventory", async () => {
         const connections = await options.inventory.connectedIdentities(provider);
+        if (provider === "slack") {
+          return (
+            legacySlackApp &&
+            environmentConfiguration !== undefined &&
+            connections.length > 0 &&
+            connections.every((connection) => connection.applicationId === null)
+          );
+        }
         const claim =
           stored === undefined &&
           connections.length > 0 &&
@@ -810,6 +984,15 @@ export async function activateProviderApplicationsAtStartup(options: {
           options.callbackOrigin,
           identity,
           configurationVersion,
+          ...(provider === "slack"
+            ? [
+                {
+                  activateConfiguration: false,
+                  expectedConfigurationVersion: undefined,
+                  legacySlackApp,
+                },
+              ]
+            : []),
         ),
       );
       candidate = prepared;
@@ -821,7 +1004,12 @@ export async function activateProviderApplicationsAtStartup(options: {
         ) {
           throw new ProviderApplicationError("identityConflict");
         }
-        await options.store.activate({ provider, identity, configurationVersion });
+        await options.store.activate({
+          provider,
+          identity,
+          configurationVersion,
+          ...(provider === "slack" ? { legacySlackApp } : {}),
+        });
         prepared.publish();
       });
     } catch (error) {
@@ -833,6 +1021,50 @@ export async function activateProviderApplicationsAtStartup(options: {
     }
   }
   return failures;
+}
+
+function activeSlackApplications(
+  applications: readonly StoredProviderApplication[],
+  environmentSlack: ProviderApplicationConfiguration | undefined,
+): readonly StoredProviderApplication[] {
+  return applications.filter(
+    (app) =>
+      app.provider === "slack" &&
+      app.slackActive !== false &&
+      (environmentSlack?.provider !== "slack" || app.identity.id !== environmentSlack.appId),
+  );
+}
+
+function providerStartupCandidates(
+  applications: readonly StoredProviderApplication[],
+  environment: Partial<Record<Provider, ProviderApplicationConfiguration>>,
+): {
+  provider: Provider;
+  environmentConfiguration: ProviderApplicationConfiguration | undefined;
+  stored: StoredProviderApplication | undefined;
+}[] {
+  const storedProviders = new Map(
+    applications.map((application) => [application.provider, application]),
+  );
+  const startup: {
+    provider: Provider;
+    environmentConfiguration: ProviderApplicationConfiguration | undefined;
+    stored: StoredProviderApplication | undefined;
+  }[] = [];
+  for (const provider of PROVIDERS) {
+    const environmentConfiguration = environment[provider];
+    if (provider !== "slack") {
+      startup.push({ provider, environmentConfiguration, stored: storedProviders.get(provider) });
+      continue;
+    }
+    if (environmentConfiguration !== undefined) {
+      startup.push({ provider, environmentConfiguration, stored: undefined });
+    }
+    for (const app of activeSlackApplications(applications, environmentConfiguration)) {
+      startup.push({ provider, environmentConfiguration: undefined, stored: app });
+    }
+  }
+  return startup;
 }
 
 async function logStartupPhase<T>(
@@ -909,10 +1141,8 @@ async function beginSlackConfiguration(
   returnRoute: string,
 ): Promise<ProviderApplicationContinuation> {
   requireHttpsOrigin(callbackOrigin);
-  const previous = await options.store.read("slack");
-  if (previous?.version !== input.expectedVersion) {
-    throw new ProviderApplicationError("configurationConflict");
-  }
+  const previous = await options.store.read("slack", input.appId);
+  const expectedVersion = slackInstallationVersion(previous, input.expectedVersion);
   const organizationId = account.session.activeOrganizationId;
   if (organizationId === null || options.beginCandidateConnection === undefined) {
     throw new ProviderApplicationError("invalidInput");
@@ -921,11 +1151,16 @@ async function beginSlackConfiguration(
     "slack",
     withoutExpectedVersion(input),
     callbackOrigin,
-    { provider: "slack", id: input.appId, name: input.appId },
-    (input.expectedVersion ?? 0) + 1,
     {
-      expectedConfigurationVersion: input.expectedVersion,
+      provider: "slack",
+      id: input.appId,
+      name: input.name ?? previous?.identity.name ?? input.appId,
+    },
+    (expectedVersion ?? 0) + 1,
+    {
+      expectedConfigurationVersion: expectedVersion,
       activateConfiguration: true,
+      legacySlackApp: previous?.legacySlackApp ?? false,
     },
   );
   if (candidate.beginConnection === undefined) {
@@ -1112,16 +1347,16 @@ async function completeSlackInstallation(
   if (configuration.provider !== "slack" || configuration.appId !== input.installation.appId) {
     throw new ProviderApplicationError("credentialsRejected");
   }
-  const previous = await options.store.read("slack");
-  const connections = await options.inventory.connectedIdentities("slack");
+  requireEditableSlackApplication(options, configuration.appId);
+  const previous = await options.store.read("slack", configuration.appId);
+  if (previous?.version !== input.expectedConfigurationVersion) {
+    throw new ProviderApplicationError("configurationConflict");
+  }
   const identity: ProviderApplicationIdentity = {
     provider: "slack",
-    id: input.installation.appId,
-    name: input.installation.appId,
+    id: configuration.appId,
+    name: configuration.name ?? previous?.identity.name ?? configuration.appId,
   };
-  if (identityConflictsWithConnections(identity, previous, connections)) {
-    throw new ProviderApplicationError("identityConflict", previous?.identity.name);
-  }
   let candidate: ProviderRuntimeCandidate | undefined;
   try {
     candidate = await options.runtime.prepare(
@@ -1130,6 +1365,11 @@ async function completeSlackInstallation(
       input.callbackOrigin,
       identity,
       (input.expectedConfigurationVersion ?? 0) + 1,
+      {
+        expectedConfigurationVersion: input.expectedConfigurationVersion,
+        activateConfiguration: false,
+        legacySlackApp: previous?.legacySlackApp ?? false,
+      },
     );
     await candidate.start();
     await options.store.completeSlackInstallation({

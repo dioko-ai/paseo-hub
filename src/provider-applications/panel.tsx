@@ -16,7 +16,11 @@ import { useConnectionReturn } from "../connections/result.js";
 import { PROVIDER_GUIDES } from "./guides.js";
 import { providerApplicationsOverview } from "./functions.js";
 import { ProviderSection, ProviderSectionLoading } from "./provider-section.js";
-import type { Provider, ProviderApplicationOverview, ProviderApplicationSurface } from "./index.js";
+import type {
+  ProviderApplicationOverview,
+  ProviderApplicationSurface,
+  ProviderApplicationView,
+} from "./index.js";
 
 const OVERVIEW_KEY = ["provider-applications"] as const;
 
@@ -51,9 +55,10 @@ function ProviderApplications({
   organizationId: string;
 }) {
   const [returned] = useConnectionReturn();
-  const [open, setOpen] = useState<Partial<Record<Provider, boolean>>>(() =>
-    returned === undefined ? {} : { [returned.provider]: true },
+  const [open, setOpen] = useState<Partial<Record<string, boolean>>>(() =>
+    returned === undefined || returned.appId !== undefined ? {} : { [returned.provider]: true },
   );
+  const [addingSlack, setAddingSlack] = useState(false);
   const query = useProviderApplicationsOverview();
   const section = useRef<HTMLDivElement>(null);
   useEffect(() => {
@@ -71,33 +76,89 @@ function ProviderApplications({
     );
   }
   const overview = query.data;
+  const slackApplications = overview.slackApplications ?? [];
   return (
     <div className="grid min-w-0 gap-3">
-      {PROVIDER_GUIDES.map((guide) => (
-        <div
-          key={guide.provider}
-          className="min-w-0"
-          {...(returned?.provider === guide.provider ? { ref: section } : {})}
-        >
-          <ProviderSection
-            guide={guide}
-            view={overview.providers[guide.provider]}
-            callbackOrigin={overview.callbackOrigin}
-            surface={surface}
-            organizationId={organizationId}
-            // Closed until the operator picks one, or until a provider's own return has
-            // something to show them. Three open manuals is not a choice, it is a wall.
-            open={open[guide.provider] ?? false}
-            onOpenChange={(next) => setOpen((current) => ({ ...current, [guide.provider]: next }))}
-            {...(returned?.provider === guide.provider
-              ? { returned: connectionReturnCopy(returned) }
-              : { returned: undefined })}
-          />
-        </div>
-      ))}
+      {PROVIDER_GUIDES.map((guide) => {
+        const applications =
+          guide.provider === "slack" && slackApplications.length > 0
+            ? slackApplications
+            : [overview.providers[guide.provider]];
+        return (
+          <div
+            key={guide.provider}
+            className="grid min-w-0 gap-3"
+            {...(returned?.provider === guide.provider ? { ref: section } : {})}
+          >
+            {applications.map((view, index) => {
+              const id = index === 0 ? guide.provider : `${guide.provider}-${view.identity?.id}`;
+              const isReturn =
+                returned?.provider === guide.provider &&
+                (returned.appId === undefined ? index === 0 : returned.appId === view.identity?.id);
+              return (
+                <ProviderSection
+                  key={id}
+                  sectionId={id}
+                  showSlackName={applications.length > 1}
+                  guide={guide}
+                  view={view}
+                  callbackOrigin={overview.callbackOrigin}
+                  surface={surface}
+                  organizationId={organizationId}
+                  open={open[id] ?? isReturn}
+                  onOpenChange={(next) => setOpen((current) => ({ ...current, [id]: next }))}
+                  returned={isReturn ? connectionReturnCopy(returned) : undefined}
+                />
+              );
+            })}
+            {guide.provider === "slack" &&
+              surface === "apps" &&
+              slackApplications.length > 0 &&
+              (addingSlack ? (
+                <ProviderSection
+                  sectionId="slack-add"
+                  guide={guide}
+                  view={NEW_SLACK_APPLICATION}
+                  callbackOrigin={overview.callbackOrigin}
+                  surface={surface}
+                  organizationId={organizationId}
+                  open={true}
+                  onOpenChange={setAddingSlack}
+                  onAdded={(appId) => {
+                    setAddingSlack(false);
+                    setOpen((current) => ({ ...current, [`slack-${appId}`]: true }));
+                    requestAnimationFrame(() =>
+                      document.getElementById(`slack-${appId}-header`)?.focus(),
+                    );
+                  }}
+                  returned={undefined}
+                />
+              ) : (
+                <div>
+                  <Button type="button" variant="outline" onClick={() => setAddingSlack(true)}>
+                    Add Slack app
+                  </Button>
+                </div>
+              ))}
+          </div>
+        );
+      })}
     </div>
   );
 }
+
+const NEW_SLACK_APPLICATION: ProviderApplicationView = {
+  provider: "slack",
+  status: "notConfigured",
+  managedByEnvironment: false,
+  identifiers: {},
+  identity: null,
+  connections: [],
+  eventsConfigured: false,
+  lastEventAt: null,
+  replaceable: false,
+  configurationVersion: null,
+};
 
 function OverviewLoading() {
   return (

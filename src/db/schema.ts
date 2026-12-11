@@ -1102,8 +1102,9 @@ export const slackConnections = pgTable(
     organizationId: text("organization_id")
       .notNull()
       .references(() => organizations.id, { onDelete: "cascade" }),
-    teamId: text("team_id").notNull().unique(),
+    teamId: text("team_id").notNull(),
     providerApplicationId: text("provider_application_id"),
+    legacy: boolean().notNull().default(false),
     slug: text().notNull(),
     teamName: text("team_name").notNull(),
     botUserId: text("bot_user_id").notNull(),
@@ -1121,6 +1122,11 @@ export const slackConnections = pgTable(
   (table) => [
     uniqueIndex("slack_connections_id_organization_unique").on(table.id, table.organizationId),
     uniqueIndex("slack_connections_organization_slug_unique").on(table.organizationId, table.slug),
+    uniqueIndex("slack_connections_application_team_unique").on(
+      table.providerApplicationId,
+      table.teamId,
+    ),
+    index("slack_connections_team_idx").on(table.teamId),
   ],
 );
 
@@ -1376,6 +1382,39 @@ export const runtimeProviderActivations = pgTable(
       sql`${table.provider} in ('github', 'slack', 'discord', 'linear')`,
     ),
     check("runtime_provider_activation_version_check", sql`${table.configurationVersion} >= 0`),
+  ],
+);
+
+export const runtimeSlackAppConfiguration = pgTable(
+  "runtime_slack_app_configuration",
+  {
+    appId: text("app_id").primaryKey(),
+    configuration: jsonb().notNull(),
+    verifiedExternalIdentity: jsonb("verified_external_identity").notNull(),
+    displayName: text("display_name"),
+    version: integer().default(1).notNull(),
+    verifiedAt: timestamp("verified_at", { withTimezone: true }).notNull(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
+    updatedByUserId: text("updated_by_user_id").references(() => users.id, {
+      onDelete: "set null",
+    }),
+  },
+  (table) => [check("runtime_slack_app_configuration_version_check", sql`${table.version} > 0`)],
+);
+
+export const runtimeSlackAppActivations = pgTable(
+  "runtime_slack_app_activation",
+  {
+    appId: text("app_id").primaryKey(),
+    configurationVersion: integer("configuration_version").notNull(),
+    activatedAt: timestamp("activated_at", { withTimezone: true }).defaultNow().notNull(),
+    legacy: boolean().notNull().default(false),
+  },
+  (table) => [
+    check("runtime_slack_app_activation_version_check", sql`${table.configurationVersion} >= 0`),
+    uniqueIndex("runtime_slack_app_activation_legacy_unique")
+      .on(table.legacy)
+      .where(sql`${table.legacy}`),
   ],
 );
 

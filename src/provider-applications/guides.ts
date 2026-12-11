@@ -698,14 +698,25 @@ export function guideUrl(origin: string, path: string): string {
  * checks installations against, so a manifest the operator pastes can never ask for less than
  * Hub needs.
  */
-export function slackManifest(origin: string, transport: "socket" | "webhook" = "socket"): string {
+export function slackEventsPath(appId?: string): string {
+  const path = "/api/integrations/slack/events";
+  return appId === undefined ? path : `${path}?appId=${encodeURIComponent(appId)}`;
+}
+
+export function slackManifest(
+  origin: string,
+  transport: "socket" | "webhook" = "socket",
+  eventsPath: string | null = slackEventsPath(),
+): string {
   const scopes = SLACK_REQUIRED_BOT_SCOPES.map((scope) => `      - ${scope}`).join("\n");
   const webhook =
     transport === "webhook"
       ? `  redirect_urls:\n    - ${origin}/api/integrations/slack/callback\n`
       : "";
   const requestUrl =
-    transport === "webhook" ? `    request_url: ${origin}/api/integrations/slack/events\n` : "";
+    transport === "webhook" && eventsPath !== null
+      ? `    request_url: ${origin}${eventsPath}\n`
+      : "";
   return `display_information:
   name: Paseo
 features:

@@ -56,7 +56,7 @@ async function rejectsStoredReplacement(bundle: DatabaseRuntimeBundle, provider:
   const database = createDatabase(bundle.runtime, bundle.locks);
   const store = createProviderApplicationStore(bundle.runtime, bundle.locks, database);
   const first = application(provider, "A");
-  const replacement = application(provider, "B");
+  const replacement = replacementApplication(first.configuration, "B");
   await store.save({
     provider,
     configuration: first.configuration,
@@ -98,7 +98,7 @@ async function serializesReplacementRace(bundle: DatabaseRuntimeBundle, provider
   const database = createDatabase(bundle.runtime, bundle.locks);
   const store = createProviderApplicationStore(bundle.runtime, bundle.locks, database);
   const first = application(provider, "RACE-A");
-  const replacement = application(provider, "RACE-B");
+  const replacement = replacementApplication(first.configuration, "RACE-B");
   await store.save({
     provider,
     configuration: first.configuration,
@@ -119,6 +119,16 @@ async function serializesReplacementRace(bundle: DatabaseRuntimeBundle, provider
     bind(database, provider, state, first.identity.id),
   ]);
 
+  if (provider === "slack") {
+    // Same-app credential rotation may follow a successful binding. Either ordering preserves the
+    // installation identity, and the callback that loses the version race creates no binding.
+    assert.equal(saved.status, "fulfilled");
+    assert.equal((await store.read(provider))?.version, 2);
+    const boundAppId = await connectionApplicationId(bundle, provider);
+    assert.equal(boundAppId, bound.status === "fulfilled" ? first.identity.id : undefined);
+    await assertAttemptConsumed(bundle, state, bound.status === "fulfilled");
+    return;
+  }
   assert.equal([saved, bound].filter((result) => result.status === "fulfilled").length, 1);
   if (saved.status === "fulfilled") {
     assert.equal(await connectionApplicationId(bundle, provider), undefined);
@@ -330,6 +340,10 @@ async function connectionApplicationId(
 async function resetProvider(bundle: DatabaseRuntimeBundle, provider: Provider): Promise<void> {
   await bundle.runtime.query(`delete from ${provider}_connections`);
   await bundle.runtime.query(`delete from organization_connection_attempts`);
+  if (provider === "slack") {
+    await bundle.runtime.query("delete from runtime_slack_app_activation");
+    await bundle.runtime.query("delete from runtime_slack_app_configuration");
+  }
   await bundle.runtime.query(`delete from runtime_provider_configuration where provider = $1`, [
     provider,
   ]);
@@ -353,6 +367,14 @@ async function seedAuthority(bundle: DatabaseRuntimeBundle): Promise<void> {
     `insert into member (id, organization_id, user_id, role)
      values ('member', 'org', 'operator', 'owner')`,
   );
+}
+
+function replacementApplication(first: ProviderApplicationConfiguration, suffix: string) {
+  const replacement = application(first.provider, suffix);
+  if (first.provider !== "slack" || replacement.configuration.provider !== "slack")
+    return replacement;
+  const configuration = { ...replacement.configuration, appId: first.appId };
+  return { configuration, identity: identity(configuration) };
 }
 
 function application(provider: Provider, suffix: string) {

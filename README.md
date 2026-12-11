@@ -150,6 +150,14 @@ event-native `reply` tool for progress and final responses. Provider or machine 
 controls every unrelated tool. A read-only provider configuration is defense in depth; Hub output
 authorization remains enforced by the execution MCP server.
 
+### Multiple Slack apps
+
+In **Instance → Apps**, use **Add Slack app** to connect another bot. Each app has its own
+credentials and delivery status, and multiple apps can be installed in the same workspace.
+In the trigger editor, choose an app and workspace under **Connection**. Slack-triggered replies
+use the bot that received the event. For scheduled and manual triggers, choose the bot under
+**Integration tools** when granting Slack access.
+
 ### Scoped Slack and Discord tools
 
 Open **Integration tools** in the trigger editor, select an integration, enter channel IDs, and

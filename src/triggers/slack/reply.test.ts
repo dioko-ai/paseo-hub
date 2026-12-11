@@ -4,6 +4,32 @@ import type { SlackBotClient } from "./client.js";
 import { createSlackReplyExecutor } from "./reply.js";
 
 describe("Slack reply output", () => {
+  it("passes the originating installation to the Slack client", async () => {
+    let connectionId: string | undefined;
+    const execute = createSlackReplyExecutor({
+      client: {
+        sendMessage: async (input) => {
+          connectionId = input.connectionId;
+        },
+        addReaction: async () => {},
+        removeReaction: async () => {},
+      },
+    });
+    await execute({
+      agentExecutionId: "execution-1",
+      toolType: "slack.reply",
+      args: { content: "Done" },
+      outputContext: {
+        organizationId: "org-1",
+        teamId: "T1",
+        connectionId: "second-installation",
+        channelId: "C1",
+        threadTs: "1700000000.000001",
+      },
+    });
+    assert.equal(connectionId, "second-installation");
+  });
+
   it.each([false, true])(
     "posts repeated replies into the same originating thread (already linked: %s)",
     async (alreadyLinked) => {

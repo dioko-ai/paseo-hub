@@ -75,11 +75,17 @@ export class OrganizationTriggerStore {
   }
 
   async save(input: SaveTriggerInput): Promise<SavedOrganizationTrigger> {
-    const previousYaml = await this.activeYaml(input.triggerId);
-    const prepared = await this.validate(
-      input.yaml,
-      previousYaml === undefined ? {} : { previousYaml },
-    );
+    const previous = await this.activeRevisionFor(input.triggerId);
+    const previousSlackAppId =
+      previous?.yaml === input.yaml
+        ? parseCompiledHubConfig(previous.normalizedConfiguration).triggers.find(({ on }) =>
+            on.startsWith("slack."),
+          )?.filters?.slackAppId
+        : undefined;
+    const prepared = await this.validate(input.yaml, {
+      ...(previous === undefined ? {} : { previousYaml: previous.yaml }),
+      ...(previousSlackAppId === undefined ? {} : { previousSlackAppId }),
+    });
     const recurrence = prepared.compiled.authored.on["schedule.tick"]?.recurrence;
     return this.database.saveOrganizationTrigger({
       organizationId: this.organizationId,
@@ -107,7 +113,10 @@ export class OrganizationTriggerStore {
    * legacy trigger may be re-saved as it is), and a document that keeps its target and agent
    * skips the daemon — a prompt edit does not need the daemon online, a new agent does.
    */
-  async validate(yaml: string, options: { previousYaml?: string } = {}) {
+  async validate(
+    yaml: string,
+    options: { previousYaml?: string; previousSlackAppId?: string } = {},
+  ) {
     const compiled = compileTriggerDocument(yaml);
     if (options.previousYaml !== yaml) validateAuthoringContract(compiled.authored);
     const resolved = await resolveTriggerConfigurationForOrganization(
@@ -115,8 +124,15 @@ export class OrganizationTriggerStore {
       this.organizationId,
       {
         environments: [compiled.environment],
-        triggers: compiled.events,
+        triggers: compiled.events.map((trigger) => {
+          if (!trigger.on.startsWith("slack.") || options.previousSlackAppId === undefined) {
+            return trigger;
+          }
+          const filters = { ...trigger.filters, slackAppId: options.previousSlackAppId };
+          return Object.assign({}, trigger, { filters });
+        }),
       },
+      { preserveLegacySlackSelection: options.previousYaml === yaml },
     );
     if (!resolved.success) {
       throw new TriggerDocumentError(resolved.issues);
@@ -127,11 +143,13 @@ export class OrganizationTriggerStore {
     return { compiled, resolved };
   }
 
-  private async activeYaml(triggerId: string | undefined): Promise<string | undefined> {
+  private async activeRevisionFor(
+    triggerId: string | undefined,
+  ): Promise<OrganizationTriggerRevisionRecord | undefined> {
     if (triggerId === undefined) return undefined;
     const trigger = (await this.list()).find(({ id }) => id === triggerId);
     if (trigger === undefined) return undefined;
-    return (await this.activeRevision(trigger)).yaml;
+    return this.activeRevision(trigger);
   }
 
   private async validateAgainstDaemon(

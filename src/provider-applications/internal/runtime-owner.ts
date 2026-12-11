@@ -1,5 +1,10 @@
 import type { AuthServer } from "../../auth/server.js";
 import { createHash } from "node:crypto";
+import {
+  connectionActionFailure,
+  manageConnectionAccess,
+  requiredConnectionId,
+} from "../../connections/shared.js";
 import type { Database } from "../../db/types.js";
 import { replyOutputTool } from "../../execution-capabilities/outputs.js";
 import { logger } from "../../logger.js";
@@ -87,6 +92,8 @@ export class DynamicProviderRuntime implements ProviderRuntimeOwner {
     ["discord", emptySlot()],
     ["linear", emptySlot()],
   ]);
+  private readonly slackApps = new Map<string, Slot>();
+  private legacySlackAppId: string | undefined;
   private readonly stable = new Map<Provider, ProviderRegistration>();
   private slackInstallationHandler: SlackInstallationHandler | undefined;
   private linearInstallationHandler: LinearInstallationHandler | undefined;
@@ -106,12 +113,39 @@ export class DynamicProviderRuntime implements ProviderRuntimeOwner {
     ];
   }
 
-  identity(provider: Provider): ProviderApplicationIdentity | undefined {
-    return this.slot(provider).identity;
+  identity(provider: Provider, appId?: string): ProviderApplicationIdentity | undefined {
+    return (provider === "slack" ? this.slackSlot(appId) : this.slot(provider))?.identity;
   }
 
-  slackDelivery(): { status(): SlackDeliveryStatus; retry(): Promise<void> } | undefined {
-    return this.slot("slack").active?.registration.slackDelivery;
+  slackDelivery(
+    appId?: string,
+  ): { status(): SlackDeliveryStatus; retry(): Promise<void> } | undefined {
+    return this.slackSlot(appId)?.active?.registration.slackDelivery;
+  }
+
+  ownsLegacySlackEndpoint(appId: string): boolean {
+    return this.legacySlackSlot()?.identity?.id === appId;
+  }
+
+  private slackSlot(appId?: string): Slot | undefined {
+    const base = this.slot("slack");
+    if (appId !== undefined) {
+      return this.slackApps.get(appId) ?? (base.identity?.id === appId ? base : undefined);
+    }
+    return (
+      this.legacySlackSlot() ??
+      [...this.slackApps.values()].find((slot) => slot.active !== undefined)
+    );
+  }
+
+  private legacySlackSlot(): Slot | undefined {
+    const base = this.slot("slack");
+    return (
+      (this.legacySlackAppId === undefined
+        ? undefined
+        : this.slackApps.get(this.legacySlackAppId)) ??
+      (base.active === undefined ? undefined : base)
+    );
   }
 
   onSlackInstallation(
@@ -135,6 +169,7 @@ export class DynamicProviderRuntime implements ProviderRuntimeOwner {
     activation?: {
       expectedConfigurationVersion: number | undefined;
       activateConfiguration: boolean;
+      legacySlackApp?: boolean;
     },
   ): Promise<ProviderRuntimeCandidate> {
     const registration = this.build(
@@ -144,8 +179,11 @@ export class DynamicProviderRuntime implements ProviderRuntimeOwner {
       configurationVersion,
       activation,
     );
-    const slot = this.slot(provider);
-    const triggerResources = slot.triggerResources;
+    const owner = this.slot(provider);
+    const slackAppId =
+      provider === "slack" && activation?.legacySlackApp !== undefined ? identity.id : undefined;
+    const slot = slackAppId === undefined ? owner : (this.slackApps.get(slackAppId) ?? emptySlot());
+    const triggerResources = owner.triggerResources;
     const active: ActiveRegistration = {
       provider,
       registration,
@@ -164,8 +202,8 @@ export class DynamicProviderRuntime implements ProviderRuntimeOwner {
     let published = false;
     return {
       start: async () => {
-        if (slot.handler === undefined) return;
-        await startSources(active, slot.handler);
+        if (owner.handler === undefined) return;
+        await startSources(active, owner.handler);
       },
       beginConnection: async (request) => {
         const response = await registration.connection.actions["start"]?.(request);
@@ -182,6 +220,10 @@ export class DynamicProviderRuntime implements ProviderRuntimeOwner {
       publish: () => {
         const previous = slot.active;
         if (previous !== undefined) previous.acceptingEvents = false;
+        if (slackAppId !== undefined) {
+          this.slackApps.set(slackAppId, slot);
+          if (activation?.legacySlackApp === true) this.legacySlackAppId = slackAppId;
+        }
         slot.active = active;
         slot.identity = identity;
         active.acceptingEvents = true;
@@ -210,6 +252,7 @@ export class DynamicProviderRuntime implements ProviderRuntimeOwner {
     activation?: {
       expectedConfigurationVersion: number | undefined;
       activateConfiguration: boolean;
+      legacySlackApp?: boolean;
     },
   ): ProviderRegistration {
     if (this.options.registrationFactory !== undefined) {
@@ -278,6 +321,7 @@ export class DynamicProviderRuntime implements ProviderRuntimeOwner {
       | {
           expectedConfigurationVersion: number | undefined;
           activateConfiguration: boolean;
+          legacySlackApp?: boolean;
         }
       | undefined,
   ): Parameters<NonNullable<DynamicProviderRuntimeOptions["registrationFactory"]>>[0] {
@@ -309,23 +353,36 @@ export class DynamicProviderRuntime implements ProviderRuntimeOwner {
 
   private stableRegistration(provider: Provider): ProviderRegistration {
     const slot = this.slot(provider);
+    const activeSlots = () => (provider === "slack" ? [slot, ...this.slackApps.values()] : [slot]);
     const source: TriggerSource = {
       start: async (handler) => {
         slot.handler = handler;
-        if (slot.active !== undefined) await startSources(slot.active, handler);
+        await Promise.all(
+          activeSlots().map(async ({ active }) => {
+            if (active === undefined) return;
+            active.acceptingEvents = true;
+            await startSources(active, handler);
+          }),
+        );
       },
       stop: async () => {
         slot.handler = undefined;
-        if (slot.active !== undefined) {
-          slot.active.acceptingEvents = false;
-          await stopSources(slot.active);
-        }
+        await Promise.all(
+          activeSlots().map(async ({ active }) => {
+            if (active === undefined) return;
+            active.acceptingEvents = false;
+            await stopSources(active);
+          }),
+        );
       },
     };
     const connectionActions = Object.fromEntries(
       actionNames(provider).map((action) => [
         action,
         async (request: Request) => {
+          if (provider === "slack" && action === "disconnect") {
+            return this.disconnectSlackInstallation(request);
+          }
           const active = await this.registrationForAction(provider, slot, action, request);
           if (active === undefined) {
             return Response.json({ error: "provider_not_configured" }, { status: 409 });
@@ -343,7 +400,10 @@ export class DynamicProviderRuntime implements ProviderRuntimeOwner {
       connection: {
         name: provider,
         status: (connections) =>
-          slot.active?.registration.connection.status(connections) ?? {
+          (provider === "slack"
+            ? this.slackSlot()?.active
+            : slot.active
+          )?.registration.connection.status(connections) ?? {
             status: "notConfigured" as const,
           },
         actions: connectionActions,
@@ -391,10 +451,12 @@ export class DynamicProviderRuntime implements ProviderRuntimeOwner {
       triggerProviders: [
         (resources) => {
           slot.triggerResources = resources;
-          if (slot.active !== undefined) {
-            slot.active.triggers = slot.active.registration.triggerProviders
-              .map((factory) => factory(resources))
-              .filter((trigger): trigger is TriggerProvider => trigger !== undefined);
+          for (const { active } of activeSlots()) {
+            if (active !== undefined) {
+              active.triggers = active.registration.triggerProviders
+                .map((factory) => factory(resources))
+                .filter((trigger): trigger is TriggerProvider => trigger !== undefined);
+            }
           }
           return this.dynamicTrigger(provider, slot);
         },
@@ -403,8 +465,8 @@ export class DynamicProviderRuntime implements ProviderRuntimeOwner {
       ...(provider === "slack" || provider === "discord"
         ? {
             integrationTools: {
-              [provider]: (input: IntegrationToolCall) => {
-                const active = slot.active;
+              [provider]: async (input: IntegrationToolCall) => {
+                const active = provider === "slack" ? await this.slackForGrant(input) : slot.active;
                 const handler = active?.registration.integrationTools?.[provider];
                 if (active === undefined || handler === undefined) {
                   throw new IntegrationToolError("The integration is unavailable.");
@@ -419,13 +481,16 @@ export class DynamicProviderRuntime implements ProviderRuntimeOwner {
           type: `${provider}.reply`,
           tool: replyOutputTool,
           available: (context) => {
-            const output = slot.active?.registration.outputs.find(
-              (candidate) => candidate.type === `${provider}.reply`,
-            );
+            const output = (
+              provider === "slack" ? this.slackSlot()?.active : slot.active
+            )?.registration.outputs.find((candidate) => candidate.type === `${provider}.reply`);
             return output !== undefined && (output.available?.(context) ?? true);
           },
-          execute: (input) => {
-            const active = slot.active;
+          execute: async (input) => {
+            const active =
+              provider === "slack"
+                ? await this.slackForOutput(input.outputContext, input.agentExecutionId)
+                : slot.active;
             const output = active?.registration.outputs.find(
               (candidate) => candidate.type === `${provider}.reply`,
             );
@@ -443,7 +508,12 @@ export class DynamicProviderRuntime implements ProviderRuntimeOwner {
               {
                 name: provider === "github" ? "webhook" : `${provider}.events`,
                 handle: (request) => {
-                  const active = slot.active;
+                  const appId =
+                    provider === "slack" ? new URL(request.url).searchParams.get("appId") : null;
+                  const active =
+                    provider === "slack"
+                      ? (appId === null ? this.legacySlackSlot() : this.slackSlot(appId))?.active
+                      : slot.active;
                   const handler = active?.registration.requests[0];
                   return active === undefined || handler === undefined
                     ? Promise.resolve(new Response("Not Found", { status: 404 }))
@@ -455,8 +525,11 @@ export class DynamicProviderRuntime implements ProviderRuntimeOwner {
         ? {
             attachment: {
               provider,
-              resolve: (input) => {
-                const active = slot.active;
+              resolve: async (input) => {
+                const active =
+                  provider === "slack"
+                    ? await this.slackForConnection(input.organizationId, input.connectionId)
+                    : slot.active;
                 const attachment = active?.registration.attachment;
                 if (active === undefined || attachment === undefined) {
                   throw unavailable(`${provider}_attachment_unavailable`);
@@ -476,43 +549,64 @@ export class DynamicProviderRuntime implements ProviderRuntimeOwner {
   }
 
   private dynamicTrigger(provider: Provider, slot: Slot): TriggerProvider {
-    const current = () => {
-      const active = slot.active;
+    const current = (active: ActiveRegistration | undefined) => {
       const trigger = active?.triggers[0];
       if (active === undefined || trigger === undefined) {
         throw unavailable(`${provider}_trigger_unavailable`);
       }
       return { active, trigger };
     };
-    const invoke = <T>(operation: (trigger: TriggerProvider) => Promise<T>) => {
-      const selected = current();
+    const invoke = async <T>(
+      context: unknown,
+      operation: (trigger: TriggerProvider) => Promise<T>,
+    ) => {
+      const selected = current(
+        provider === "slack" ? await this.slackForContext(context) : slot.active,
+      );
       return this.withLease(selected.active, () => operation(selected.trigger));
     };
     return {
       name: provider,
       eventNames: eventNames(provider),
       match: async (external) => {
-        const selected = current();
+        const active =
+          provider === "slack"
+            ? await this.slackForConnection(
+                external.organizationId,
+                external.connectionId ?? undefined,
+              )
+            : slot.active;
+        if (provider === "slack" && active === undefined) return "configuration_unavailable";
+        const selected = current(active);
         return this.withLease(selected.active, () => selected.trigger.match(external));
       },
       materializeLaunch: (input) =>
-        invoke((trigger) => trigger.materializeLaunch?.(input) ?? Promise.resolve({})),
+        invoke(
+          input.triggerContext,
+          (trigger) => trigger.materializeLaunch?.(input) ?? Promise.resolve({}),
+        ),
       materializeContext: (input) =>
-        invoke((trigger) => trigger.materializeContext?.(input) ?? Promise.resolve(undefined)),
+        invoke(
+          input.triggerContext,
+          (trigger) => trigger.materializeContext?.(input) ?? Promise.resolve(undefined),
+        ),
       onDispatchAccepted: (triggerContext, outputContext, reactionState) =>
         invoke(
+          triggerContext,
           (trigger) =>
             trigger.onDispatchAccepted?.(triggerContext, outputContext, reactionState) ??
             Promise.resolve(),
         ),
       onAgentExecutionStarted: (triggerContext, outputContext, reactionState) =>
         invoke(
+          triggerContext,
           (trigger) =>
             trigger.onAgentExecutionStarted?.(triggerContext, outputContext, reactionState) ??
             Promise.resolve(),
         ),
       onAgentExecutionCompleted: (triggerContext, outputContext, result, reactionState) =>
         invoke(
+          triggerContext,
           (trigger) =>
             trigger.onAgentExecutionCompleted?.(
               triggerContext,
@@ -523,6 +617,7 @@ export class DynamicProviderRuntime implements ProviderRuntimeOwner {
         ),
       onAgentExecutionFailed: (triggerContext, outputContext, reason, reactionState) =>
         invoke(
+          triggerContext,
           (trigger) =>
             trigger.onAgentExecutionFailed?.(
               triggerContext,
@@ -533,16 +628,101 @@ export class DynamicProviderRuntime implements ProviderRuntimeOwner {
         ),
       onAgentExecutionTerminal: (executionId, triggerContext) =>
         invoke(
+          triggerContext,
           (trigger) =>
             trigger.onAgentExecutionTerminal?.(executionId, triggerContext) ?? Promise.resolve(),
         ),
       onMachineTerminated: (triggerContext, reason, reactionState) =>
         invoke(
+          triggerContext,
           (trigger) =>
             trigger.onMachineTerminated?.(triggerContext, reason, reactionState) ??
             Promise.resolve(),
         ),
     };
+  }
+
+  private async slackForConnection(
+    organizationId: string,
+    connectionId: string | undefined,
+  ): Promise<ActiveRegistration | undefined> {
+    if (connectionId === undefined) return this.legacySlackSlot()?.active;
+    const connection = await this.options.database.findSlackConnectionById(
+      organizationId,
+      connectionId,
+    );
+    const appId = connection?.providerApplicationId;
+    return appId ? this.slackSlot(appId)?.active : undefined;
+  }
+
+  private async slackForContext(context: unknown): Promise<ActiveRegistration | undefined> {
+    const target = field(context, "target") ?? context;
+    const organizationId = field(target, "organizationId");
+    const connectionId = slackContextConnection(context);
+    if (typeof organizationId !== "string") {
+      return connectionId === undefined ? this.legacySlackSlot()?.active : undefined;
+    }
+    return this.slackForConnection(organizationId, connectionId);
+  }
+
+  private async slackForOutput(
+    context: unknown,
+    executionId: string,
+  ): Promise<ActiveRegistration | undefined> {
+    const organizationId = field(context, "organizationId");
+    if (typeof organizationId !== "string" || slackContextConnection(context) !== undefined) {
+      return this.slackForContext(context);
+    }
+    const execution = await this.options.database.findAgentExecutionForOrganization(
+      organizationId,
+      executionId,
+    );
+    return this.slackForConnection(
+      organizationId,
+      slackContextConnection(execution?.triggerContext),
+    );
+  }
+
+  private async slackForGrant(input: IntegrationToolCall): Promise<ActiveRegistration | undefined> {
+    const installations = await this.options.database.organizationConnectionUsage(
+      input.organizationId,
+    );
+    const appId = installations.slack.find(
+      (connection) =>
+        connection.organizationId === input.organizationId &&
+        connection.slug === input.grant.connection,
+    )?.providerApplicationId;
+    return appId ? this.slackSlot(appId)?.active : undefined;
+  }
+
+  private async disconnectSlackInstallation(request: Request): Promise<Response> {
+    const rejected = this.options.auth.rejectCookieMutation(request);
+    if (rejected !== undefined) return rejected;
+    try {
+      if (this.slackApps.size === 0) {
+        const active = this.legacySlackSlot()?.active;
+        return (
+          (await active?.registration.connection.actions["disconnect"]?.(request)) ??
+          Response.json({ error: "provider_not_configured" }, { status: 409 })
+        );
+      }
+      const { tenant } = await manageConnectionAccess(
+        this.options.auth,
+        this.options.database,
+        request,
+      );
+      const active = await this.slackForConnection(
+        tenant.organization.id,
+        requiredConnectionId(request),
+      );
+      const disconnect = active?.registration.connection.actions["disconnect"];
+      if (active === undefined || disconnect === undefined) {
+        return Response.json({ error: "provider_not_configured" }, { status: 409 });
+      }
+      return await this.withLease(active, () => disconnect(request));
+    } catch (error) {
+      return connectionActionFailure(error, "slack", "disconnect");
+    }
   }
 
   private async withLease<T>(active: ActiveRegistration, operation: () => Promise<T>): Promise<T> {
@@ -571,21 +751,35 @@ export class DynamicProviderRuntime implements ProviderRuntimeOwner {
   ): Promise<ActiveRegistration | undefined> {
     // An action that continues an attempt carries its state, and belongs to the registration
     // that started it, even if the operator has saved a new configuration since.
-    const state = new URL(request.url).searchParams.get("state");
-    if (state === null) return slot.active;
+    const url = new URL(request.url);
+    const state = url.searchParams.get("state");
+    const fallback = provider === "slack" ? undefined : slot.active;
+    if (state === null) {
+      return provider === "slack" && action === "start"
+        ? this.slackSlot(url.searchParams.get("appId") ?? undefined)?.active
+        : fallback;
+    }
     const snapshot = await this.options.database.findConnectionAttemptConfiguration(
       createHash("sha256").update(state).digest("hex"),
     );
-    if (snapshot === undefined) return slot.active;
-    const existing =
-      slot.active?.registration.configurationSnapshot?.version === snapshot.configurationVersion &&
-      slot.active.registration.configurationSnapshot.callbackOrigin === snapshot.callbackOrigin
-        ? slot.active
-        : undefined;
-    if (existing !== undefined) return existing;
+    if (snapshot === undefined) return fallback;
     try {
       const configuration = parseProviderApplicationConfiguration(snapshot.configurationSnapshot);
-      if (configuration.provider !== provider) return slot.active;
+      if (configuration.provider !== provider) return fallback;
+      const candidate =
+        configuration.provider === "slack"
+          ? this.slackSlot(configuration.appId)?.active
+          : slot.active;
+      const current = candidate?.registration.configurationSnapshot;
+      if (
+        configuration.provider === "slack" &&
+        !currentSlackCallback(configuration.appId, snapshot, current)
+      ) {
+        return undefined;
+      }
+      if (!snapshot.activateConfiguration && matchesConfiguration(current, snapshot)) {
+        return candidate;
+      }
       const registration = this.build(
         provider,
         configuration,
@@ -613,9 +807,49 @@ export class DynamicProviderRuntime implements ProviderRuntimeOwner {
         component: "provider_runtime",
         provider,
       });
-      return slot.active;
+      return fallback;
     }
   }
+}
+
+type ConnectionSnapshot = NonNullable<
+  Awaited<ReturnType<Database["findConnectionAttemptConfiguration"]>>
+>;
+
+function matchesConfiguration(
+  registration: ProviderRegistration["configurationSnapshot"],
+  attempt: ConnectionSnapshot,
+): boolean {
+  return (
+    registration?.version === attempt.configurationVersion &&
+    registration.callbackOrigin === attempt.callbackOrigin
+  );
+}
+
+function currentSlackCallback(
+  appId: string,
+  attempt: ConnectionSnapshot,
+  registration: ProviderRegistration["configurationSnapshot"],
+): boolean {
+  if (attempt.providerApplicationId !== undefined && attempt.providerApplicationId !== appId) {
+    return false;
+  }
+  if (!attempt.activateConfiguration) return matchesConfiguration(registration, attempt);
+  return (
+    registration === undefined || registration.version === attempt.expectedConfigurationVersion
+  );
+}
+
+function field(value: unknown, key: string): unknown {
+  return typeof value === "object" && value !== null ? Reflect.get(value, key) : undefined;
+}
+
+function slackContextConnection(context: unknown): string | undefined {
+  const id =
+    field(context, "connectionId") ??
+    field(field(context, "target"), "connectionId") ??
+    field(field(field(context, "event"), "slack"), "connection_id");
+  return typeof id === "string" ? id : undefined;
 }
 
 function emptySlot(): Slot {

@@ -131,6 +131,7 @@ const AuthoredTriggerFilterSchema = z
 
 const CompiledTriggerFilterSchema = AuthoredTriggerFilterSchema.extend({
   postedThreadOrigin: z.string().min(1).optional(),
+  slackAppId: z.string().min(1).optional(),
   connectionId: z.string().uuid().optional(),
   resourceId: z.string().min(1).optional(),
 }).superRefine((filter, context) => {
@@ -317,6 +318,7 @@ export type CompiledTriggerFilter = Readonly<
     connectionId?: string | undefined;
     resourceId?: string | undefined;
     postedThreadOrigin?: string | undefined;
+    slackAppId?: string | undefined;
   }
 >;
 

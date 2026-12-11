@@ -412,6 +412,7 @@ export interface ConnectionAttemptRecord {
 
 export interface ConnectionAttemptConfigurationSnapshot {
   configurationVersion: number;
+  providerApplicationId?: string | null;
   callbackOrigin: string;
   configurationSnapshot: unknown;
   expectedConfigurationVersion: number | null;
@@ -449,6 +450,8 @@ export interface SlackConnectionRecord {
   botAccessToken: string;
   scopes: string[];
   providerApplicationId: string | null;
+  legacy?: boolean;
+  appName?: string;
 }
 
 export interface LinearConnectionRecord {
@@ -534,6 +537,7 @@ export interface CompleteSlackProviderApplicationInput extends BindSlackConnecti
   providerConfiguration: {
     configuration: unknown;
     identity: { id: string };
+    displayName?: string;
     expectedVersion: number | undefined;
     updatedByUserId: string;
   };
@@ -1695,11 +1699,16 @@ export interface Database {
   ): Promise<DisconnectConnectionResult>;
   findGitHubConnection(installationId: number): Promise<GitHubConnectionRecord | undefined>;
   findDiscordConnection(guildId: string): Promise<DiscordConnectionRecord | undefined>;
-  findSlackConnection(teamId: string): Promise<SlackConnectionRecord | undefined>;
+  findSlackConnection(teamId: string, appId?: string): Promise<SlackConnectionRecord | undefined>;
   findLinearConnection(linearOrganizationId: string): Promise<LinearConnectionRecord | undefined>;
   findSlackConnectionForOrganization(
     organizationId: string,
     teamId: string,
+    appId?: string,
+  ): Promise<SlackConnectionRecord | undefined>;
+  findSlackConnectionById(
+    organizationId: string,
+    connectionId: string,
   ): Promise<SlackConnectionRecord | undefined>;
   findLinearConnectionForOrganization(
     organizationId: string,

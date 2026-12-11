@@ -69,14 +69,27 @@ export class BrowserSlackSocketFixture {
   constructor(private readonly scenario: BrowserProviderScenario = "connected") {}
 
   async start(): Promise<void> {
-    this.fixture = await startSlackSocketFixture([], {
-      appId: FIXTURE_APP_CREDENTIALS.slack.appId,
-      ...FIXTURE_SLACK_SOCKET_CREDENTIALS,
-      teamId: "T-ACME",
-      botId: "B-BROWSER",
-      botUserId: "B1",
-      ...(this.scenario === "slack-permission-missing" ? { scopes: ["chat:write"] } : {}),
-    });
+    this.fixture = await startSlackSocketFixture(
+      [],
+      {
+        appId: FIXTURE_APP_CREDENTIALS.slack.appId,
+        ...FIXTURE_SLACK_SOCKET_CREDENTIALS,
+        teamId: "T-ACME",
+        botId: "B-BROWSER",
+        botUserId: "B1",
+        ...(this.scenario === "slack-permission-missing" ? { scopes: ["chat:write"] } : {}),
+      },
+      [
+        {
+          appId: "browser-slack-deploy-app",
+          appToken: "xapp-browser-deploy",
+          botToken: "xoxb-browser-deploy",
+          teamId: "T-ACME",
+          botId: "B-DEPLOY",
+          botUserId: "B2",
+        },
+      ],
+    );
   }
 
   get apiBaseUrl(): string {

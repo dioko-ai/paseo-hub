@@ -1,3 +1,4 @@
+import { slackReceiptEvidence } from "./trigger-acceptance.js";
 import { randomUUID } from "node:crypto";
 import type { AgentExecutionStatus, MachineStatus } from "./schema.js";
 import { parseCompiledHubConfig, type JsonValue } from "../config/compiler.js";
@@ -277,7 +278,7 @@ class MemoryDatabase implements Database {
   constructor(private readonly options: MemoryDatabaseOptions = {}) {
     this.organizationIds = new Set(options.organizationIds);
     for (const connection of options.slackConnections ?? []) {
-      this.slackConnections.set(connection.teamId, connection);
+      this.slackConnections.set(connection.id, connection);
     }
   }
 
@@ -1179,10 +1180,13 @@ class MemoryDatabase implements Database {
   }
 
   async acceptSlackEvent(input: AcceptSlackEventInput): Promise<ProviderEventAcceptance> {
-    const binding = await this.findSlackConnection(input.teamId);
+    const binding = await this.findSlackConnection(
+      input.teamId,
+      input.providerApplicationId ?? undefined,
+    );
     const reason = slackDropReason(input, binding);
     return this.acceptMemoryEvent(
-      input,
+      binding === undefined ? input : slackReceiptEvidence(input, binding),
       binding?.organizationId,
       binding?.id,
       input.teamId,
@@ -3374,19 +3378,33 @@ class MemoryDatabase implements Database {
     return Promise.resolve(this.discordConnections.get(_guildId));
   }
 
-  findSlackConnection(_teamId: string): Promise<SlackConnectionRecord | undefined> {
-    return Promise.resolve(this.slackConnections.get(_teamId));
+  findSlackConnection(teamId: string, appId?: string): Promise<SlackConnectionRecord | undefined> {
+    const connections = [...this.slackConnections.values()].filter(
+      (connection) =>
+        connection.teamId === teamId &&
+        (appId === undefined || connection.providerApplicationId === appId),
+    );
+    return Promise.resolve(connections.length === 1 ? connections[0] : undefined);
   }
 
   findLinearConnection(_linearOrganizationId: string): Promise<LinearConnectionRecord | undefined> {
     return Promise.resolve(this.linearConnections.get(_linearOrganizationId));
   }
 
-  findSlackConnectionForOrganization(
+  async findSlackConnectionForOrganization(
     organizationId: string,
     teamId: string,
+    appId?: string,
   ): Promise<SlackConnectionRecord | undefined> {
-    const connection = this.slackConnections.get(teamId);
+    const connection = await this.findSlackConnection(teamId, appId);
+    return connection?.organizationId === organizationId ? connection : undefined;
+  }
+
+  findSlackConnectionById(
+    organizationId: string,
+    connectionId: string,
+  ): Promise<SlackConnectionRecord | undefined> {
+    const connection = this.slackConnections.get(connectionId);
     return Promise.resolve(connection?.organizationId === organizationId ? connection : undefined);
   }
 
@@ -3432,7 +3450,17 @@ class MemoryDatabase implements Database {
     const receiptId = this.findReceiptId(organizationId, input.deliveryId, input.signatureHash);
     if (receiptId !== undefined) {
       const receipt = this.providerEventReceipts.get(receiptId);
-      if (receipt === undefined) throw new Error("provider receipt unavailable");
+      if (
+        receipt === undefined ||
+        ("teamId" in input &&
+          (receipt.provider !== "slack" ||
+            receipt.connectionId !== connectionId ||
+            (receipt.providerApplicationId !== null &&
+              input.providerApplicationId != null &&
+              receipt.providerApplicationId !== input.providerApplicationId)))
+      ) {
+        throw new Error("provider receipt unavailable");
+      }
       if (receipt.droppedReason !== null) {
         return { status: "dropped", receiptId, reason: receipt.droppedReason };
       }

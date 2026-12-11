@@ -63,6 +63,7 @@ interface SaveMutationInput {
 // eslint-disable-next-line complexity -- this component owns one provider card's complete workflow.
 export function ProviderSection({
   guide,
+  sectionId = guide.provider,
   view,
   callbackOrigin,
   surface,
@@ -70,8 +71,13 @@ export function ProviderSection({
   open,
   onOpenChange,
   returned,
+  onAdded,
+  showSlackName = false,
 }: {
   guide: ProviderGuide;
+  sectionId?: string;
+  onAdded?: (appId: string) => void;
+  showSlackName?: boolean;
   view: ProviderApplicationView;
   callbackOrigin: string;
   surface: ProviderApplicationSurface;
@@ -82,6 +88,9 @@ export function ProviderSection({
   returned: SectionReturn | undefined;
 }) {
   const queryClient = useQueryClient();
+  const slackAppId = guide.provider === "slack" ? view.identity?.id : undefined;
+  const slackEventsPath =
+    view.identifiers["eventsPath"] ?? (guide.provider === "slack" ? null : undefined);
   const savedSlackTransport = view.identifiers["transport"] === "webhook" ? "webhook" : "socket";
   const [slackTransport, setSlackTransport] = useState<"socket" | "webhook">(savedSlackTransport);
   const activeGuide =
@@ -99,9 +108,10 @@ export function ProviderSection({
     if (outcome?.tone === "success") result.current?.focus();
   }, [outcome]);
   useEffect(() => {
-    if (replacing) document.getElementById(`${activeGuide.provider}-${fields[0]?.name}`)?.focus();
+    if (replacing)
+      document.getElementById(`${sectionId}-application-form-${fields[0]?.name}`)?.focus();
     // eslint-disable-next-line react-hooks/exhaustive-deps -- the first field name is stable per guide
-  }, [activeGuide, replacing]);
+  }, [activeGuide, replacing, sectionId]);
 
   const saveProvider = useServerFn(verifyAndSaveProviderApplication) as (
     input: SaveMutationInput,
@@ -113,7 +123,7 @@ export function ProviderSection({
       if (input.data.provider !== "slack" || input.data.transport !== "socket") {
         return saveProvider(input);
       }
-      const { appToken, botToken, expectedVersion } = input.data;
+      const { appToken, botToken, expectedVersion, name, appId } = input.data;
       if (typeof appToken !== "string" || typeof botToken !== "string") {
         return Promise.reject(new Error("invalid Slack Socket Mode form"));
       }
@@ -121,6 +131,8 @@ export function ProviderSection({
         data: {
           appToken,
           botToken,
+          ...(typeof name === "string" ? { name } : {}),
+          ...(typeof appId === "string" ? { appId } : {}),
           ...(typeof expectedVersion === "number" ? { expectedVersion } : {}),
         },
       });
@@ -139,6 +151,7 @@ export function ProviderSection({
       setReplacing(false);
       setOutcome({ tone: "success", message: activeGuide.verifiedMessage ?? "" });
       await queryClient.invalidateQueries({ queryKey: ["provider-applications"] });
+      onAdded?.(response.data.identity.id);
     },
     onError: () => setOutcome({ tone: "error", message: unreachable(activeGuide.name) }),
   });
@@ -157,7 +170,9 @@ export function ProviderSection({
     onError: () => setOutcome({ tone: "error", message: unreachable(guide.name) }),
   });
   const retryDelivery = useMutation({
-    mutationFn: useServerFn(retrySlackSocketDelivery) as (input: {}) => Promise<VoidResponse>,
+    mutationFn: useServerFn(retrySlackSocketDelivery) as (input: {
+      data?: { appId: string };
+    }) => Promise<VoidResponse>,
     onSuccess: async (response) => {
       if (response.status === "error") {
         setOutcome({ tone: "error", message: response.error.message });
@@ -192,6 +207,10 @@ export function ProviderSection({
         }
         values[field.name] = field.kind === "text" ? text : rawValue(form, field.name);
       }
+      const name = form.get("name");
+      if (guide.provider === "slack" && typeof name === "string" && name.trim() !== "") {
+        values["name"] = name.trim();
+      }
       setErrors(missing);
       if (Object.keys(missing).length > 0) return;
       const expectedVersion =
@@ -204,17 +223,28 @@ export function ProviderSection({
           ...(activeGuide.transport === undefined ? {} : { transport: activeGuide.transport }),
           surface,
           ...expectedVersion,
+          ...(slackAppId === undefined ? {} : { appId: slackAppId }),
           ...values,
         },
       });
     },
-    [activeGuide, fields, save, surface, view.configurationVersion],
+    [activeGuide, fields, guide.provider, save, slackAppId, surface, view.configurationVersion],
   );
 
   const startConnection = useCallback(() => {
-    connect.mutate({ data: { provider: guide.provider, organizationId, surface } });
-  }, [connect, guide.provider, organizationId, surface]);
+    connect.mutate({
+      data: {
+        provider: guide.provider,
+        organizationId,
+        surface,
+        ...(slackAppId === undefined ? {} : { appId: slackAppId }),
+      },
+    });
+  }, [connect, guide.provider, organizationId, slackAppId, surface]);
 
+  let title = guide.name;
+  if (onAdded !== undefined) title = "Add Slack app";
+  else if (showSlackName && view.identity?.provider === "slack") title = view.identity.name;
   const status = statusPresentation(view.status);
   // Once anything is saved the instructions become reference material and move behind a
   // disclosure, so completed work is never buried under the manual that created it.
@@ -223,7 +253,7 @@ export function ProviderSection({
   const form =
     phase === "guiding" || phase === "replacing" ? (
       <PasteForm
-        id={`${activeGuide.provider}-application-form`}
+        id={`${sectionId}-application-form`}
         guide={activeGuide}
         origin={callbackOrigin}
         errors={errors}
@@ -241,11 +271,11 @@ export function ProviderSection({
 
   return (
     <Disclosure
-      id={guide.provider}
+      id={sectionId}
       open={open}
       onOpenChange={onOpenChange}
       media={<ProviderGlyph provider={guide.provider} />}
-      title={guide.name}
+      title={title}
       description={guide.summary}
       status={<StatusPill tone={status.tone}>{status.label}</StatusPill>}
     >
@@ -265,11 +295,15 @@ export function ProviderSection({
           origin={callbackOrigin}
           phase={phase}
           form={form}
+          sectionId={sectionId}
+          slackEventsPath={slackEventsPath}
           busy={busy}
           connecting={connect.isPending || leaving}
           replaceRef={replace}
           onConnect={startConnection}
-          onRetry={() => retryDelivery.mutate({})}
+          onRetry={() =>
+            retryDelivery.mutate(slackAppId === undefined ? {} : { data: { appId: slackAppId } })
+          }
           onReplace={() => {
             setErrors({});
             setOutcome(undefined);
@@ -343,6 +377,8 @@ function SectionBody({
   origin,
   phase,
   form,
+  sectionId,
+  slackEventsPath,
   busy,
   connecting,
   replaceRef,
@@ -355,6 +391,8 @@ function SectionBody({
   origin: string;
   phase: SectionPhase;
   form: ReactNode;
+  sectionId: string;
+  slackEventsPath: string | null | undefined;
   busy: boolean;
   connecting: boolean;
   replaceRef: React.RefObject<HTMLButtonElement | null>;
@@ -368,7 +406,7 @@ function SectionBody({
     // bounded panel beside them, so the form is never a narrow strip under a wide wall of text.
     return (
       <div className="grid gap-6 lg:grid-cols-[minmax(0,1fr)_minmax(18rem,22rem)] lg:items-start lg:gap-8">
-        <Instructions guide={guide} origin={origin} />
+        <Instructions guide={guide} origin={origin} slackEventsPath={slackEventsPath} />
         {form}
       </div>
     );
@@ -410,7 +448,7 @@ function SectionBody({
           </FormActions>
         </>
       )}
-      <SetupSteps guide={guide} origin={origin} />
+      <SetupSteps id={sectionId} guide={guide} origin={origin} slackEventsPath={slackEventsPath} />
     </div>
   );
 }
@@ -449,8 +487,6 @@ function summaryRows(
   const rows: SummaryRow[] = [];
   const identity = view.identity;
   if (identity !== null) {
-    // Slack's OAuth response carries no app name, only the App ID, so that is what is shown —
-    // rather than a placeholder dressed up as one.
     const value = identity.provider === "slack" ? identity.id : identity.name;
     rows.push({ label: guide.summaryLabels.identity, value });
     if (guide.summaryLabels.owner !== undefined && identity.provider === "github") {
@@ -464,6 +500,13 @@ function summaryRows(
     rows.push({
       label: "Delivery",
       value: view.identifiers["transport"] === "webhook" ? "Webhooks" : "Socket Mode",
+    });
+  }
+  const eventsPath = view.identifiers["eventsPath"];
+  if (guide.provider === "slack" && eventsPath !== undefined) {
+    rows.push({
+      label: "Request URL",
+      value: <CopyField label="Slack Request URL" value={guideUrl(origin, eventsPath)} />,
     });
   }
   rows.push({
@@ -581,6 +624,15 @@ function PasteForm({
         onSubmit={onSubmit}
         className="grid gap-4"
       >
+        {guide.provider === "slack" ? (
+          <FormField
+            id={`${id}-name`}
+            name="name"
+            label="App name"
+            kind="text"
+            {...storedDefault(view.identity?.name)}
+          />
+        ) : null}
         {groups.map((group, index) => (
           <FieldSet key={group.id} className="gap-4" disabled={busy}>
             {group.title === undefined || index === 0 ? null : (
@@ -591,10 +643,13 @@ function PasteForm({
             {group.fields.map((field) => (
               <FormField
                 key={field.name}
-                id={`${guide.provider}-${field.name}`}
+                id={`${id}-${field.name}`}
                 name={field.name}
                 label={field.label}
                 kind={field.kind}
+                readOnly={
+                  guide.provider === "slack" && field.name === "appId" && view.identity !== null
+                }
                 {...(field.description === undefined ? {} : { description: field.description })}
                 {...(errors[field.name] === undefined ? {} : { error: errors[field.name] })}
                 {...storedDefault(
@@ -740,27 +795,46 @@ function HttpsGate({ guide, origin }: { guide: ProviderGuide; origin: string }) 
  * The instructions, after they stop being the job. Collapsed by default and never opened for
  * the operator — a finished section opens showing what it did, not how it was made.
  */
-function SetupSteps({ guide, origin }: { guide: ProviderGuide; origin: string }) {
+function SetupSteps({
+  id,
+  guide,
+  origin,
+  slackEventsPath,
+}: {
+  id: string;
+  guide: ProviderGuide;
+  origin: string;
+  slackEventsPath: string | null | undefined;
+}) {
   const [open, setOpen] = useState(false);
   return (
     // Its own id, never the provider's: the surface addresses a section by `data-provider`, and
     // two nodes answering to the same provider is one section too many.
-    <Disclosure
-      id={`${guide.provider}-setup-steps`}
-      open={open}
-      onOpenChange={setOpen}
-      title="Setup steps"
-    >
-      <Instructions guide={guide} origin={origin} />
+    <Disclosure id={`${id}-setup-steps`} open={open} onOpenChange={setOpen} title="Setup steps">
+      <Instructions guide={guide} origin={origin} slackEventsPath={slackEventsPath} />
     </Disclosure>
   );
 }
 
-function Instructions({ guide, origin }: { guide: ProviderGuide; origin: string }) {
+function Instructions({
+  guide,
+  origin,
+  slackEventsPath,
+}: {
+  guide: ProviderGuide;
+  origin: string;
+  slackEventsPath: string | null | undefined;
+}) {
   return (
     <div className="grid min-w-0">
       {guideGroups(guide, origin).map((group) => (
-        <InstructionGroup key={group.id} guide={guide} group={group} origin={origin} />
+        <InstructionGroup
+          key={group.id}
+          guide={guide}
+          group={group}
+          origin={origin}
+          slackEventsPath={slackEventsPath}
+        />
       ))}
     </div>
   );
@@ -770,10 +844,12 @@ function InstructionGroup({
   guide,
   group,
   origin,
+  slackEventsPath,
 }: {
   guide: ProviderGuide;
   group: GuideGroup;
   origin: string;
+  slackEventsPath: string | null | undefined;
 }) {
   return (
     <Section
@@ -784,7 +860,12 @@ function InstructionGroup({
         <ol className="grid list-decimal gap-4 pl-5 text-sm marker:text-muted-foreground">
           {group.steps.map((step) => (
             <li key={stepKey(step)} className="pl-1 text-muted-foreground">
-              <StepBody guide={guide} step={step} origin={origin} />
+              <StepBody
+                guide={guide}
+                step={step}
+                origin={origin}
+                slackEventsPath={slackEventsPath}
+              />
             </li>
           ))}
         </ol>
@@ -799,14 +880,19 @@ function StepBody({
   guide,
   step,
   origin,
+  slackEventsPath,
 }: {
   guide: ProviderGuide;
   step: GuideStep;
   origin: string;
+  slackEventsPath: string | null | undefined;
 }) {
   const urls = (step.urls ?? []).flatMap((key) => {
     const url = guide.urls.find((candidate) => candidate.key === key);
-    return url === undefined ? [] : [url];
+    if (url === undefined) return [];
+    if (guide.provider !== "slack" || url.key !== "events" || slackEventsPath === undefined)
+      return [url];
+    return slackEventsPath === null ? [] : [{ ...url, path: slackEventsPath }];
   });
   const attachments =
     step.permissions !== undefined ||
@@ -847,7 +933,7 @@ function StepBody({
           {step.manifest === true ? (
             <CopyBlock
               label="App manifest"
-              value={slackManifest(origin, guide.transport ?? "socket")}
+              value={slackManifest(origin, guide.transport ?? "socket", slackEventsPath)}
               action="Copy manifest"
             />
           ) : null}

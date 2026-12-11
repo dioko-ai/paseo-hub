@@ -62,6 +62,7 @@ import type {
   BindGitHubConnectionInput,
   BindLinearConnectionInput,
   BindSlackConnectionInput,
+  SlackConnectionRecord,
   CompleteLinearProviderApplicationInput,
   CompleteSlackProviderApplicationInput,
   ConnectionStartAuthority,
@@ -4046,16 +4047,22 @@ class PgDatabase implements Database {
         slug: string;
         team_id: string;
         team_name: string;
+        legacy: boolean;
+        app_name: string | null;
         bot_user_id: string;
         bot_access_token: string;
         scopes: unknown;
         provider_application_id: string | null;
       }>(
         this.pool,
-        `select id, organization_id, slug, team_id, team_name, bot_user_id, bot_access_token, scopes,
-                provider_application_id
-         from slack_connections where organization_id = $1
-         order by team_name, id`,
+        `select connection.id, connection.organization_id, connection.slug, connection.team_id,
+                connection.team_name, connection.bot_user_id, connection.bot_access_token, connection.scopes,
+                connection.provider_application_id, connection.legacy,
+                coalesce(application.display_name, application.verified_external_identity ->> 'name') as app_name
+         from slack_connections connection
+         left join runtime_slack_app_configuration application on application.app_id = connection.provider_application_id
+         where connection.organization_id = $1
+         order by connection.team_name, connection.id`,
         [organizationId],
       ),
       query<{
@@ -4100,17 +4107,22 @@ class PgDatabase implements Database {
         guildName: row.guild_name,
         providerApplicationId: row.provider_application_id,
       })),
-      slack: slack.rows.map((row) => ({
-        id: row.id,
-        organizationId: row.organization_id,
-        slug: row.slug,
-        teamId: row.team_id,
-        teamName: row.team_name,
-        botUserId: row.bot_user_id,
-        botAccessToken: row.bot_access_token,
-        scopes: stringArray(row.scopes),
-        providerApplicationId: row.provider_application_id,
-      })),
+      slack: slack.rows.map((row): SlackConnectionRecord => {
+        const connection: SlackConnectionRecord = {
+          id: row.id,
+          organizationId: row.organization_id,
+          slug: row.slug,
+          teamId: row.team_id,
+          teamName: row.team_name,
+          botUserId: row.bot_user_id,
+          botAccessToken: row.bot_access_token,
+          scopes: stringArray(row.scopes),
+          providerApplicationId: row.provider_application_id,
+          legacy: row.legacy,
+        };
+        if (row.app_name !== null) connection.appName = row.app_name;
+        return connection;
+      }),
       linear: linear.rows.map((row) => ({
         id: row.id,
         organizationId: row.organization_id,
@@ -4311,16 +4323,20 @@ class PgDatabase implements Database {
     return this.connections.findDiscord(guildId);
   }
 
-  findSlackConnection(teamId: string) {
-    return this.connections.findSlack(teamId);
+  findSlackConnection(teamId: string, appId?: string) {
+    return this.connections.findSlack(teamId, appId);
   }
 
   findLinearConnection(linearOrganizationId: string) {
     return this.connections.findLinear(linearOrganizationId);
   }
 
-  findSlackConnectionForOrganization(organizationId: string, teamId: string) {
-    return this.connections.findSlackForOrganization(organizationId, teamId);
+  findSlackConnectionForOrganization(organizationId: string, teamId: string, appId?: string) {
+    return this.connections.findSlackForOrganization(organizationId, teamId, appId);
+  }
+
+  findSlackConnectionById(organizationId: string, connectionId: string) {
+    return this.connections.findSlackById(organizationId, connectionId);
   }
 
   findLinearConnectionForOrganization(organizationId: string, linearOrganizationId: string) {

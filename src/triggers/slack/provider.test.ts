@@ -294,6 +294,72 @@ describe("Slack Phase 1 trigger provider", () => {
     assert.equal(lookups[0], JSON.stringify(["slack", "T1", "C1", "1700000000.000001"]));
   });
 
+  it("keeps same-thread follow-ups and reactions with their exact Slack installation", async () => {
+    const database = createMemoryDatabase();
+    const { project, revision, store } = await createActiveProjectConfiguration(
+      database,
+      configuration(),
+      { organizationId: "org-1" },
+    );
+    const original = await store.getRevision(revision.id);
+    assert.ok(original);
+    const firstConnection = "11111111-1111-4111-8111-111111111111";
+    const secondConnection = "22222222-2222-4222-8222-222222222222";
+    const [trigger] = original.configuration.triggers;
+    assert.ok(trigger);
+    const filters = { ...trigger.filters, follow_threads: true };
+    store.getRevision = async () => ({
+      ...original,
+      configuration: {
+        ...original.configuration,
+        triggers: [
+          { ...trigger, name: "legacy", filters },
+          { ...trigger, name: "second", filters: { ...filters, connectionId: secondConnection } },
+        ],
+      },
+    });
+    const client = new RecordingSlackClient();
+    const conversationKeys: string[] = [];
+    const provider = createSlackTriggerProvider({
+      configurationStoreForProject: () => store,
+      botUserIdForWorkspace: async (_org, _team, connectionId) => {
+        if (connectionId === firstConnection) return "UBOT";
+        if (connectionId === secondConnection) return "USECOND";
+        return undefined;
+      },
+      useLegacyConversationKey: async (_org, connectionId) => connectionId === firstConnection,
+      lastAgentStartInConversation: async (_projectId, key) => {
+        conversationKeys.push(key);
+        return new Date();
+      },
+      client,
+    });
+    const event = external(project.id, revision.id, { content: "follow up" });
+    for (const [connectionId, appId, triggerName] of [
+      [firstConnection, "A1", "legacy"],
+      [secondConnection, "A2", "second"],
+    ] as const) {
+      const matches = await provider.match({
+        ...event,
+        connectionId,
+        payload: { ...event.payload, channelType: "channel", mentioned: false, appId },
+      });
+      assert.ok(typeof matches !== "string");
+      assert.equal(matches.length, 1);
+      const match = matches[0];
+      assert.ok(isAcceptedTriggerProviderMatch(match));
+      assert.equal(match.triggerName, triggerName);
+      assert.equal(match.outputContext.connectionId, connectionId);
+      assert.equal(match.conversation?.key, conversationKeys.at(-1));
+      await provider.onDispatchAccepted?.(match.triggerContext, match.outputContext);
+    }
+    assert.deepEqual(conversationKeys, [
+      JSON.stringify(["slack", "T1", "C1", "1700000000.000001"]),
+      JSON.stringify(["slack", "T1", secondConnection, "C1", "1700000000.000001"]),
+    ]);
+    assert.deepEqual(client.reactionConnections, [firstConnection, secondConnection]);
+  });
+
   it("keeps a root Slack mention as the reply thread root", async () => {
     const database = createMemoryDatabase();
     const { project, revision, store } = await createActiveProjectConfiguration(
@@ -1060,6 +1126,7 @@ function external(
 
 class RecordingSlackClient implements SlackBotClient {
   reactions: string[] = [];
+  reactionConnections: string[] = [];
   messages: Array<{
     organizationId: string;
     teamId: string;
@@ -1091,7 +1158,8 @@ class RecordingSlackClient implements SlackBotClient {
     return Promise.resolve();
   }
 
-  addReaction(input: { organizationId: string; teamId: string; name: string }): Promise<void> {
+  addReaction(input: Parameters<SlackBotClient["addReaction"]>[0]): Promise<void> {
+    if (input.connectionId !== undefined) this.reactionConnections.push(input.connectionId);
     this.reactions.push(`${input.organizationId}:${input.teamId}:add:${input.name}`);
     if (this.options.failAddReaction === input.name)
       return Promise.reject(new Error("slack add reaction failed"));
