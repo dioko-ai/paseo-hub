@@ -34,8 +34,17 @@ const SlackFileInfoSchema = SlackApiResponseSchema.extend({
     })
     .optional(),
 });
+const optionalProfileName = z.string().trim().max(255).nullish();
 const SlackUserInfoSchema = SlackApiResponseSchema.extend({
-  user: z.object({ name: z.string().min(1).max(255) }).optional(),
+  user: z
+    .object({
+      name: optionalProfileName,
+      real_name: optionalProfileName,
+      profile: z
+        .object({ display_name: optionalProfileName, real_name: optionalProfileName })
+        .nullish(),
+    })
+    .optional(),
 });
 const SLACK_API_TIMEOUT_MS = 10_000;
 const SLACK_THREAD_REPLIES_MAX_PAGES = 10;
@@ -60,6 +69,12 @@ export interface SlackThreadMessage {
 export interface SlackThreadReadResult {
   messages: SlackThreadMessage[];
   complete: boolean;
+}
+
+export interface SlackUserProfile {
+  username?: string;
+  display_name?: string;
+  real_name?: string;
 }
 
 export interface SlackBotClient {
@@ -91,11 +106,11 @@ export interface SlackBotClient {
     threadTs: string;
     beforeTs: string;
   }): Promise<SlackThreadReadResult>;
-  lookupUserName?(input: {
+  lookupUserProfile?(input: {
     organizationId: string;
     teamId: string;
     userId: string;
-  }): Promise<string | undefined>;
+  }): Promise<SlackUserProfile | undefined>;
   downloadAttachment?(input: {
     organizationId: string;
     teamId: string;
@@ -302,16 +317,23 @@ export function createSlackBotClient(options: {
     });
   }
 
-  async function lookupUserName(input: {
+  async function lookupUserProfile(input: {
     organizationId: string;
     teamId: string;
     userId: string;
-  }): Promise<string | undefined> {
+  }): Promise<SlackUserProfile | undefined> {
     const result = SlackUserInfoSchema.parse(
       await queryJson(input.organizationId, input.teamId, "users.info", { user: input.userId }),
     );
     if (!result.ok) throw new SlackApiError(result.error);
-    return result.user?.name;
+    const user = result.user;
+    if (!user) return undefined;
+    const realName = user.profile?.real_name || user.real_name;
+    return {
+      ...(user.name ? { username: user.name } : {}),
+      ...(user.profile?.display_name ? { display_name: user.profile.display_name } : {}),
+      ...(realName ? { real_name: realName } : {}),
+    };
   }
 
   return {
@@ -343,7 +365,7 @@ export function createSlackBotClient(options: {
         ["no_reaction", ...SLACK_REACTION_TARGET_GONE],
       ),
     readThreadMessages,
-    lookupUserName,
+    lookupUserProfile,
     downloadAttachment,
   };
 }

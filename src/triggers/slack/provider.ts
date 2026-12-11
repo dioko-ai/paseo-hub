@@ -11,7 +11,7 @@ import {
   type TriggerProviderMatch,
   type TriggerProviderReactionState,
 } from "../index.js";
-import type { SlackBotClient, SlackThreadMessage } from "./client.js";
+import type { SlackBotClient, SlackThreadMessage, SlackUserProfile } from "./client.js";
 import {
   isIgnoredSlackMessage,
   NormalizedSlackMentionEventSchema,
@@ -85,6 +85,7 @@ interface SlackContextPayload {
  */
 interface SlackMaterializedTriggerMessage {
   ts: string;
+  author: { id: string } & SlackUserProfile;
   channel: { id: string };
   thread: { ts: string } | null;
   attachments: AttachmentDescriptor[];
@@ -92,6 +93,7 @@ interface SlackMaterializedTriggerMessage {
 
 export interface SlackMaterializedContext {
   slack: {
+    team: { id: string };
     trigger_message: SlackMaterializedTriggerMessage;
     thread: SlackContextPayload;
   };
@@ -248,11 +250,17 @@ export function createSlackTriggerProvider(options: {
       return matches.length === 0 ? "trigger_filters_rejected" : matches;
     },
     async materializeContext(launch): Promise<SlackMaterializedContext> {
-      const locator = launch.triggerContext.event.slack.trigger_thread_context;
-      const { ts, channel, thread, attachments } =
+      const { team, trigger_thread_context: locator } = launch.triggerContext.event.slack;
+      const { ts, channel, thread, attachments, author } =
         launch.triggerContext.event.slack.trigger_message;
+      const profile = await readSlackUserProfile(options.client, {
+        organizationId: launch.organizationId,
+        teamId: team.id,
+        userId: author.id,
+      });
       const triggerMessage: SlackMaterializedTriggerMessage = {
         ts,
+        author: { id: author.id, ...profile },
         channel: { id: channel.id },
         thread: thread === null ? null : { ts: thread.ts },
         attachments: await registerAttachments(
@@ -273,6 +281,7 @@ export function createSlackTriggerProvider(options: {
       if (locator.status === "not_applicable") {
         return {
           slack: {
+            team,
             trigger_message: triggerMessage,
             thread: { status: "not_applicable", messages: [] },
           },
@@ -281,6 +290,7 @@ export function createSlackTriggerProvider(options: {
       if (options.client.readThreadMessages === undefined) {
         return {
           slack: {
+            team,
             trigger_message: triggerMessage,
             thread: { status: "unavailable", messages: [] },
           },
@@ -308,6 +318,7 @@ export function createSlackTriggerProvider(options: {
         );
         return {
           slack: {
+            team,
             trigger_message: triggerMessage,
             thread: { status: "unavailable", messages: [] },
           },
@@ -333,6 +344,7 @@ export function createSlackTriggerProvider(options: {
       );
       return {
         slack: {
+          team,
           trigger_message: triggerMessage,
           thread: {
             status: history.complete ? "available" : "incomplete",
@@ -389,21 +401,29 @@ async function enrichSlackAuthor(
   organizationId: string,
   client: SlackBotClient,
 ): Promise<NormalizedSlackMentionEvent> {
-  if (client.lookupUserName === undefined) return event;
+  const profile = await readSlackUserProfile(client, {
+    organizationId,
+    teamId: event.teamId,
+    userId: event.author.id,
+  });
+  return profile?.username
+    ? { ...event, author: { ...event.author, username: profile.username } }
+    : event;
+}
+
+async function readSlackUserProfile(
+  client: SlackBotClient,
+  input: { organizationId: string; teamId: string; userId: string },
+): Promise<SlackUserProfile | undefined> {
   try {
-    const username = await client.lookupUserName({
-      organizationId,
-      teamId: event.teamId,
-      userId: event.author.id,
-    });
-    return username === undefined ? event : { ...event, author: { ...event.author, username } };
+    return await client.lookupUserProfile?.(input);
   } catch (error) {
     reportFailure(
       error,
       { operation: "slack.user.lookup", component: "triggers", provider: "slack" },
-      { diagnostic: { teamId: event.teamId, userId: event.author.id } },
+      { diagnostic: { teamId: input.teamId, userId: input.userId } },
     );
-    return event;
+    return undefined;
   }
 }
 

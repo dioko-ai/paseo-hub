@@ -4,19 +4,25 @@ import { classifyFailure, retryAdvice } from "../../failures/index.js";
 import { createSlackBotClient, SlackApiError } from "./client.js";
 
 describe("Slack Web API client", () => {
-  it("looks up an authored username with the workspace bot token", async () => {
+  it("looks up the sender profile with the workspace bot token", async () => {
     let request: { url: string; method: string | undefined } | undefined;
     const client = createSlackBotClient({
       tokenForWorkspace: () => Promise.resolve("xoxb-secret"),
       fetch: async (input, init) => {
         request = { url: requestUrl(input), method: init?.method };
-        return Response.json({ ok: true, user: { name: "operator" } });
+        return Response.json({
+          ok: true,
+          user: {
+            name: "operator",
+            profile: { display_name: "Op", real_name: "An Operator", email: "hidden@example.test" },
+          },
+        });
       },
     });
 
-    assert.equal(
-      await client.lookupUserName?.({ organizationId: "org-1", teamId: "T1", userId: "U1" }),
-      "operator",
+    assert.deepEqual(
+      await client.lookupUserProfile?.({ organizationId: "org-1", teamId: "T1", userId: "U1" }),
+      { username: "operator", display_name: "Op", real_name: "An Operator" },
     );
     assert.deepEqual(request, {
       url: "https://slack.com/api/users.info?user=U1",
