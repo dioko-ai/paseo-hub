@@ -5,9 +5,16 @@ import { mkdtemp, mkdir, rm } from "node:fs/promises";
 import { describe, it } from "vitest";
 import { z } from "zod";
 import { hashAgentExecutionCompletionToken } from "../agent-executions/completion-token.js";
+import { ProjectConfigurationStore } from "../configuration/store.js";
+import { compileTriggerDocument } from "../triggers/configuration/index.js";
+import { createSlackTriggerProvider } from "../triggers/slack/provider.js";
+import { createSlackBotClient } from "../triggers/slack/client.js";
 import { createDatabase } from "../db/pg.js";
 import { embeddedDatabaseRuntime } from "../db/runtime/index.js";
-import { buildLaunchMachineIntent } from "../dispatcher/launch-machine-intent.js";
+import {
+  buildLaunchMachineIntent,
+  type LaunchMachineIntent,
+} from "../dispatcher/launch-machine-intent.js";
 import {
   createDiscordIntegrationTools,
   createSlackIntegrationTools,
@@ -127,7 +134,12 @@ describe("Scoped integration tools through Hub MCP", () => {
         completeExecution: async ({ executionId }) =>
           (await database.transitionAgentExecution(executionId, "succeeded")).execution,
       });
-      async function insertExecution(organizationId: string, tools: IntegrationToolGrants) {
+      async function insertExecution(
+        organizationId: string,
+        tools: IntegrationToolGrants,
+        triggerRunId = randomUUID(),
+        continuation?: LaunchMachineIntent["continuation"],
+      ) {
         const id = randomUUID();
         const { project, revisionId } = organizationId === "owner" ? owner : other;
         await database.insertAgentExecution({
@@ -136,29 +148,32 @@ describe("Scoped integration tools through Hub MCP", () => {
           projectId: project.id,
           configurationRevisionId: revisionId,
           completionTokenHash: tokenHash,
-          launchIntent: buildLaunchMachineIntent({
-            organizationId,
-            projectId: project.id,
-            triggerRunId: randomUUID(),
-            configurationRevisionId: revisionId,
-            triggerName: "test-schedule",
-            environmentName: "runner",
-            environment: {
-              kind: "daemon",
-              daemonId: randomUUID(),
-              authoredSlug: "runner",
-              cwd: "/tmp",
-            },
-            prompt: "Check MCP tools",
-            agent: { provider: "codex" },
-            allowOutputs: [],
-            autoArchive: false,
-            background: false,
-            triggerContext: null,
-            outputContext: null,
-            hubConfig: {},
-            tools,
-          }),
+          launchIntent: {
+            ...buildLaunchMachineIntent({
+              organizationId,
+              projectId: project.id,
+              triggerRunId,
+              configurationRevisionId: revisionId,
+              triggerName: "test-schedule",
+              environmentName: "runner",
+              environment: {
+                kind: "daemon",
+                daemonId: randomUUID(),
+                authoredSlug: "runner",
+                cwd: "/tmp",
+              },
+              prompt: "Check MCP tools",
+              agent: { provider: "codex" },
+              allowOutputs: [],
+              autoArchive: false,
+              background: false,
+              triggerContext: null,
+              outputContext: null,
+              hubConfig: {},
+              tools,
+            }),
+            ...(continuation === undefined ? {} : { continuation }),
+          },
           machineId: null,
           triggerContext: null,
           outputContext: null,
@@ -246,6 +261,114 @@ describe("Scoped integration tools through Hub MCP", () => {
       );
       const denied = await call("slack_post", { channel: chat.slack.denied, content: "deny" });
       assert.match(denied.output, /outside this execution's grant/u);
+      assert.equal(
+        (
+          await call("slack_post", {
+            channel: chat.slack.channel,
+            content: "Unapproved subscription",
+            follow_thread: true,
+          })
+        ).ok,
+        false,
+      );
+      const compiled = compileTriggerDocument(`
+name: test-schedule
+on:
+  manual.run: {}
+  slack.mention:
+    connection: test-slack
+    filters:
+      channels: [CALLOWED]
+      from_users: [UALLOWED]
+run:
+  target: { daemon: runner, cwd: /tmp }
+  agent: { provider: codex }
+  prompt: Handle the check-in.
+  tools:
+    slack:
+      connection: test-slack
+      actions: [read, post]
+      channels: [CALLOWED]
+      follow_posted_threads: true
+`);
+      const configuration = { environments: [compiled.environment], triggers: compiled.events };
+      const [manual, slack] = compiled.events;
+      assert.deepEqual(manual?.steps[0]?.allowOutputs, slack?.steps[0]?.allowOutputs);
+      await runtime.query(
+        "update project_configuration_revisions set normalized_configuration = $2 where id = $1",
+        [owner.revisionId, configuration],
+      );
+      const originRunId = randomUUID();
+      const key = `slack-posted-thread:${originRunId}`;
+      const origin = await insertExecution("owner", manual!.steps[0]!.tools!, originRunId, {
+        key,
+        compatibility: {},
+      });
+      await database.attachExecutionToSession(origin, sessionId);
+      const followPostIndex = fake.calls.length;
+      const followedPost = await call(
+        "slack_post",
+        {
+          channel: chat.slack.channel,
+          content: "Check in here",
+          follow_thread: true,
+        },
+        true,
+        origin,
+      );
+      assert.equal(followedPost.ok, true, followedPost.output);
+      assert.equal(fake.calls.splice(followPostIndex, 1)[0]?.path, "/api/chat.postMessage");
+      const { ts } = z.object({ ts: z.string() }).parse(JSON.parse(followedPost.output));
+      const [connection] = (await database.organizationConnectionUsage("owner")).slack;
+      assert.ok(connection);
+      const provider = createSlackTriggerProvider({
+        configurationStoreForProject: () =>
+          new ProjectConfigurationStore(database, owner.project.id),
+        client: createSlackBotClient({
+          tokenForWorkspace: () => Promise.resolve(chat.slack.token),
+          fetch: upstreamFetch,
+        }),
+        botUserIdForWorkspace: () => Promise.resolve("UTEST"),
+        findPostedThread: database.findSlackPostedThread.bind(database),
+      });
+      const reply = {
+        providerEventReceiptId: randomUUID(),
+        organizationId: "owner",
+        projectId: owner.project.id,
+        configurationRevisionId: owner.revisionId,
+        deliveryId: "slack-reply",
+        source: "slack.mention",
+        receivedAt: new Date(),
+        connectionId: connection.id,
+        payload: {
+          type: "mention",
+          id: "EVTEST",
+          teamId: "TTEST",
+          appId: "ATEST",
+          channelId: chat.slack.channel,
+          threadTs: ts,
+          messageTs: "1000000004.000001",
+          eventTs: "1000000004.000001",
+          eventTime: 1_000_000_004,
+          content: "I will do it today",
+          author: { id: "UALLOWED" },
+          createdAt: new Date().toISOString(),
+          mentioned: false,
+          channelType: "channel",
+        },
+      };
+      const routed = await provider.match(reply);
+      if (typeof routed === "string") throw new Error(routed);
+      assert.equal(routed.length, 1);
+      assert.equal(routed[0]?.conversation?.key, key);
+      assert.equal(routed[0]?.outputContext.threadTs, ts);
+      for (const payload of [
+        { ...reply.payload, author: { id: "UBLOCKED" } },
+        { ...reply.payload, threadTs: "1000000000.000009" },
+        { ...reply.payload, channelId: chat.slack.denied },
+      ])
+        assert.equal(await provider.match({ ...reply, payload }), "trigger_filters_rejected");
+
       assert.equal((await call("slack_list_channels", {}, false, otherId)).ok, false);
       assert.equal(
         (

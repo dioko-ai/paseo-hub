@@ -32,6 +32,7 @@ import type { Locks } from "./runtime/locks/index.js";
 import type {
   AgentExecutionOutputAttempt,
   AgentExecutionRecord,
+  SlackPostedThread,
   AttachmentProvider,
   AttachmentRecord,
   ConfigurationSyncAttemptRecord,
@@ -2889,6 +2890,41 @@ class PgDatabase implements Database {
        values ($1, $2, $3, $4, $5) on conflict (id) do update set data = excluded.data, continuation_key = excluded.continuation_key`,
       [session.id, session.organizationId, session.projectId, session.continuationKey, session],
     );
+  }
+
+  async saveSlackPostedThread(thread: SlackPostedThread) {
+    await this.pool.query(
+      `insert into slack_posted_threads
+        (organization_id, project_id, connection_id, channel_id, thread_ts, continuation_key, trigger_name, expires_at)
+       values ($1,$2,$3,$4,$5,$6,$7,$8) on conflict do nothing`,
+      [
+        thread.organizationId,
+        thread.projectId,
+        thread.connectionId,
+        thread.channelId,
+        thread.threadTs,
+        thread.continuationKey,
+        thread.triggerName,
+        thread.expiresAt,
+      ],
+    );
+  }
+
+  async findSlackPostedThread(
+    organizationId: string,
+    connectionId: string,
+    channelId: string,
+    threadTs: string,
+  ) {
+    const result = await this.pool.query<SlackPostedThread & QueryRow>(
+      `select organization_id as "organizationId", project_id as "projectId", connection_id as "connectionId",
+        channel_id as "channelId", thread_ts as "threadTs", continuation_key as "continuationKey",
+        trigger_name as "triggerName", expires_at as "expiresAt"
+       from slack_posted_threads where organization_id = $1 and connection_id = $2
+         and channel_id = $3 and thread_ts = $4`,
+      [organizationId, connectionId, channelId, threadTs],
+    );
+    return result.rows[0];
   }
 
   async findAgentSessionByKey(projectId: string, key: string) {

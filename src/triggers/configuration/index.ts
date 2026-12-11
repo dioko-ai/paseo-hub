@@ -100,6 +100,9 @@ export function compileTriggerDocument(yaml: string): CompiledTriggerDocument {
       withEventDefaults(
         {
           ...trigger,
+          ...(trigger.on === "slack.mention" && authored.run.tools?.slack?.follow_posted_threads
+            ? { filters: { ...trigger.filters, postedThreadOrigin: authored.name } }
+            : {}),
           steps: trigger.steps.map((step) => ({
             ...step,
             continuation: authored.run.continuation,
@@ -123,7 +126,9 @@ function withEventDefaults(trigger: CompiledTrigger, instructions: string): Comp
       })),
     };
   }
-  const replyType = automaticReplyType(trigger.on);
+  const replyType = trigger.filters?.postedThreadOrigin
+    ? undefined
+    : automaticReplyType(trigger.on);
   if (replyType === undefined) return trigger;
   return {
     ...trigger,

@@ -64,6 +64,18 @@ Hub appends the body and limited delivery metadata to the agent prompt as untrus
 
 Hub sends each daemon the rendered prompt. Execution tools are exposed through the injected Hub MCP server. Hub passes the selected provider settings and its MCP server without imposing a provider-side tool policy; missing MCP support does not exclude a provider. Hub requires authenticated completion and authorizes output calls at its own endpoint. Completion is exposed as `finish_execution`; allowed and materialized output tools use their registered names, such as `reply`. For structured-output steps, `finish_execution` accepts the configured result under `output`. Completing an execution does not necessarily complete the whole workflow.
 
+### Following a thread opened by a manual run
+
+An opted-in manual run can call `slack_post` with `follow_thread: true` on a top-level post. Hub
+records Slack's confirmed channel and timestamp alongside the originating trigger and continuation
+key. For the following 24 hours, the Slack route for that trigger can reuse the agent, subject to
+its current channel and sender filters. The paired trigger events share integration tools, including
+`slack_post` for in-thread replies.
+
+The Slack app must receive `message.channels` or `message.groups` events to follow replies without a
+mention. Both checked-in app manifests request these events. For an existing app, enable the relevant
+event in its Slack settings.
+
 ## Trigger prompt and optional context
 
 For conversation triggers, `${{ paseo.prompt }}` contains the complete received text, including provider mentions, command markers, typed-input headers, and whitespace. Parsing those elements can select a trigger or populate `${{ paseo.inputs }}`, but never rewrites the prompt. Structured manual input without a textual prompt produces an empty string. `${{ paseo.context }}` is a separate opt-in merge value containing safe ambient provider data. Each workflow step opts in independently. Hub includes provider context and attachment descriptors only when the step uses `${{ paseo.context }}`. Context history and attachment descriptors are fetched and materialized only when an opting step launches; attachment descriptors are Hub URLs scoped to that execution. Provider credentials, raw tokens, private provider download URLs, and unrelated webhook fields are not exposed.

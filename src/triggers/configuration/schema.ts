@@ -139,6 +139,7 @@ export const TriggerDocumentSchema = z
   })
   .strict()
   .superRefine((trigger, context) => {
+    validatePostedSlackThreads(trigger, context);
     for (const [event, definition] of Object.entries(trigger.on)) {
       if (event === "schedule.tick") {
         validateSchedule(definition, trigger.inputs, context);
@@ -175,6 +176,32 @@ export const TriggerDocumentSchema = z
   });
 
 export type TriggerDocument = z.infer<typeof TriggerDocumentSchema>;
+
+function validatePostedSlackThreads(trigger: TriggerDocument, context: z.RefinementCtx): void {
+  if (trigger.run.tools?.slack?.follow_posted_threads) {
+    const slack = trigger.on["slack.mention"];
+    const grant = trigger.run.tools.slack;
+    if (
+      trigger.on["manual.run"] === undefined ||
+      slack?.connection !== grant.connection ||
+      !slack.filters?.channels?.length ||
+      !slack.filters.channels.every((channel) => grant.channels.includes(channel)) ||
+      !slack.filters.from_users?.length ||
+      !grant.actions.includes("post") ||
+      trigger.run.continuation.mode !== "conversation" ||
+      trigger.run.outputs?.["slack.reply"] !== undefined ||
+      trigger.run.target.worktree !== undefined ||
+      trigger.run.github !== undefined
+    ) {
+      context.addIssue({
+        code: "custom",
+        path: ["run", "tools", "slack", "follow_posted_threads"],
+        message:
+          "Following posted threads requires manual.run and slack.mention with the same connection, granted channels, from_users, post access, and conversation continuation. Use slack_post for replies and a persistent target without temporary GitHub access.",
+      });
+    }
+  }
+}
 
 function validateSchedule(
   definition: z.infer<typeof TriggerEventSchema>,

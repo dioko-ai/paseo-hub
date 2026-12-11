@@ -1,4 +1,4 @@
-import { integrationTools } from "./contracts.js";
+import { integrationTools, slackPostFollowingTool } from "./contracts.js";
 import type { IntegrationProvider, IntegrationToolGrants } from "./grants.js";
 import { IntegrationToolError, type IntegrationToolHandler } from "./http.js";
 
@@ -13,9 +13,13 @@ export {
 export type IntegrationToolHandlers = Partial<Record<IntegrationProvider, IntegrationToolHandler>>;
 
 function grantedTools(grants: IntegrationToolGrants | undefined) {
-  return integrationTools.filter(({ provider, action }) =>
-    grants?.[provider]?.actions.includes(action),
-  );
+  return integrationTools
+    .filter(({ provider, action }) => grants?.[provider]?.actions.includes(action))
+    .map((tool) =>
+      tool.definition.name === "slack_post" && grants?.slack?.follow_posted_threads
+        ? slackPostFollowingTool
+        : tool,
+    );
 }
 
 export function integrationToolDefinitions(grants: IntegrationToolGrants | undefined) {
@@ -25,6 +29,7 @@ export function integrationToolDefinitions(grants: IntegrationToolGrants | undef
 export async function callIntegrationTool(input: {
   name: string;
   organizationId: string;
+  executionId: string;
   grants: IntegrationToolGrants | undefined;
   handlers?: IntegrationToolHandlers | undefined;
   args: Record<string, unknown>;
@@ -45,6 +50,7 @@ export async function callIntegrationTool(input: {
     value: await handler({
       name: input.name,
       organizationId: input.organizationId,
+      executionId: input.executionId,
       grant,
       args: input.args,
     }),

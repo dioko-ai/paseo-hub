@@ -42,7 +42,9 @@ export function isAddressed(
   if (event.mentioned) return event.content.includes(`<@${botUserId}>`);
   if (event.channelType === "im") return filters.direct_messages === true;
   return (
-    filters.follow_threads === true && followedThread && !event.content.includes(`<@${botUserId}>`)
+    (filters.follow_threads === true || filters.postedThreadOrigin !== undefined) &&
+    followedThread &&
+    !event.content.includes(`<@${botUserId}>`)
   );
 }
 

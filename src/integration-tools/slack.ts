@@ -1,6 +1,6 @@
 import { z } from "zod";
 import type { Database } from "../db/types.js";
-import { slackPost, slackRead, slackThreadTs } from "./contracts.js";
+import { slackPost, slackPostFollowing, slackRead, slackThreadTs } from "./contracts.js";
 import {
   IntegrationToolError,
   ownedConnection,
@@ -23,7 +23,7 @@ export function createSlackIntegrationTools(
   appId: string,
   request: typeof fetch = fetch,
 ): IntegrationToolHandler {
-  return async ({ name, organizationId, grant, args }) => {
+  return async ({ name, organizationId, executionId, grant, args }) => {
     const connection = await ownedConnection(
       database,
       "slack",
@@ -45,9 +45,35 @@ export function createSlackIntegrationTools(
       return readSlack(api, input);
     }
     if (name === "slack_post") {
-      const input = slackPost.parse(args);
+      const input = slackPostFollowing.parse(args);
       requireChannel(grant, input.channel);
-      return postSlack(api, input);
+      if (!input.follow_thread) return postSlack(api, input);
+      const execution = await database.findAgentExecutionById(executionId);
+      const intent = execution?.launchIntent;
+      const key = intent?.continuation?.key;
+      if (
+        input.thread_ts !== undefined ||
+        execution?.agentSessionId == null ||
+        execution.organizationId !== organizationId ||
+        !intent?.tools?.slack?.follow_posted_threads ||
+        key !== `slack-posted-thread:${intent.triggerRunId}`
+      ) {
+        throw new IntegrationToolError(
+          "Thread following is available for new posts from opted-in manual runs.",
+        );
+      }
+      const posted = await postSlack(api, input);
+      await database.saveSlackPostedThread({
+        organizationId,
+        projectId: execution.projectId,
+        connectionId: connection.id,
+        channelId: posted.channel,
+        threadTs: posted.ts,
+        continuationKey: key,
+        triggerName: intent.triggerName,
+        expiresAt: new Date(Date.now() + 24 * 60 * 60 * 1_000),
+      });
+      return posted;
     }
     throw new IntegrationToolError("Unknown Slack tool.");
   };

@@ -130,6 +130,7 @@ const AuthoredTriggerFilterSchema = z
   .strict();
 
 const CompiledTriggerFilterSchema = AuthoredTriggerFilterSchema.extend({
+  postedThreadOrigin: z.string().min(1).optional(),
   connectionId: z.string().uuid().optional(),
   resourceId: z.string().min(1).optional(),
 }).superRefine((filter, context) => {
@@ -315,6 +316,7 @@ export type CompiledTriggerFilter = Readonly<
     inputs?: Readonly<Record<string, JsonPrimitive>> | undefined;
     connectionId?: string | undefined;
     resourceId?: string | undefined;
+    postedThreadOrigin?: string | undefined;
   }
 >;
 

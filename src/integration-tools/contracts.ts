@@ -28,6 +28,14 @@ export const slackPost = z.strictObject({
   thread_ts: slackThreadTs.optional(),
   content: z.string().min(1).max(40000),
 });
+export const slackPostFollowing = slackPost.extend({
+  follow_thread: z
+    .literal(true)
+    .optional()
+    .describe(
+      "Link this new top-level post to the agent session when the trigger enables Slack thread following.",
+    ),
+});
 export const discordRead = z.strictObject({
   target,
   message: discordId
@@ -70,6 +78,14 @@ function tool(
 }
 
 const empty = z.strictObject({});
+export const slackPostFollowingTool = tool(
+  "slack_post",
+  "slack",
+  "post",
+  "Send a Slack message to the channel, or reply to its thread_ts.",
+  slackPostFollowing,
+);
+
 export const integrationTools = [
   tool(
     "slack_list_channels",
